@@ -27,7 +27,7 @@ const dataDir = "data"
 
 // Version returns the plugin runtime version.
 func Version() string {
-	return "1.0.12"
+	return "1.0.13"
 }
 
 func authDir(paths []string) string {
@@ -134,8 +134,13 @@ func NewPluginRuntime(ctx context.Context, cfg config.Config, runtimeDataDir str
 	pool.SetAccountOrder(cfg.AccountOrder)
 	pool.SetModelAccounts(cfg.ModelAccounts)
 	adapter.SetFirstEventHedge(parseFirstEventHedge(cfg))
+	adapter.SetFirstEventTimeout(config.ParseOptionalSeconds(cfg.FirstEventTimeout))
+	adapter.SetAccountSwitches(cfg.MaxAccountSwitches)
+	adapter.SetQuotaSwitches(config.ParseQuotaSwitches(cfg.MaxQuotaSwitches))
+	adapter.SetAccountSwitchInterval(config.ParseOptionalSeconds(cfg.AccountSwitchInterval))
 	adapter.SetResponseModes(cfg.NonstreamKeepalive, cfg.FakeStream)
 	adapter.SetContinueSession(cfg.ContinueSession)
+	adapter.SetTaskThinking(cfg.TaskThinking)
 	manager := accounts.New(runtimeCtx, pool, accounts.Settings{
 		InitTimeout:   cfg.InitTimeout,
 		RetryInterval: cfg.AccountCooldown,
@@ -223,8 +228,13 @@ func (rt *PluginRuntime) ApplyConfig(next config.Config, guestEnabled bool) {
 	rt.Pool.SetAccountOrder(next.AccountOrder)
 	rt.Pool.SetModelAccounts(next.ModelAccounts)
 	adapter.SetFirstEventHedge(parseFirstEventHedge(next))
+	adapter.SetFirstEventTimeout(config.ParseOptionalSeconds(next.FirstEventTimeout))
+	adapter.SetAccountSwitches(next.MaxAccountSwitches)
+	adapter.SetQuotaSwitches(config.ParseQuotaSwitches(next.MaxQuotaSwitches))
+	adapter.SetAccountSwitchInterval(config.ParseOptionalSeconds(next.AccountSwitchInterval))
 	adapter.SetResponseModes(next.NonstreamKeepalive, next.FakeStream)
 	adapter.SetContinueSession(next.ContinueSession)
+	adapter.SetTaskThinking(next.TaskThinking)
 	rt.Accounts.SetSettings(accounts.Settings{
 		InitTimeout:   next.InitTimeout,
 		RetryInterval: next.AccountCooldown,
@@ -254,7 +264,7 @@ func parseFirstEventHedge(cfg config.Config) adapter.FirstEventHedge {
 	if d, err := time.ParseDuration(mode); err == nil && d > 0 {
 		return adapter.FirstEventHedge{After: d, Models: cfg.FirstEventHedgeModels}
 	}
-	return adapter.FirstEventHedge{Auto: true, Models: cfg.FirstEventHedgeModels}
+	return adapter.FirstEventHedge{Auto: false, After: 0, Models: cfg.FirstEventHedgeModels}
 }
 
 // Close stops all account workers, deletes temporary web chats, closes SSE streams, and closes the SQLite request store.

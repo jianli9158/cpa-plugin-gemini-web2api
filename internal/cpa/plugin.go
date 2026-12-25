@@ -287,14 +287,44 @@ func (p *Plugin) handleRegister(raw []byte) (any, error) {
 				{
 					Name:        "first_event_hedge",
 					Type:        pluginapi.ConfigFieldTypeString,
-					Default:     "auto",
-					Description: "First-event backup hedge mode (auto, off, or positive duration/seconds)",
+					Default:     config.Defaults["FIRST_EVENT_HEDGE"],
+					Description: "First-event backup hedge mode (off, auto, or positive duration/seconds)",
 				},
 				{
 					Name:        "first_event_hedge_models",
 					Type:        pluginapi.ConfigFieldTypeString,
 					Default:     config.Defaults["FIRST_EVENT_HEDGE_MODELS"],
 					Description: "Comma-separated model IDs eligible for first-event backup hedging",
+				},
+				{
+					Name:        "first_event_timeout",
+					Type:        pluginapi.ConfigFieldTypeString,
+					Default:     config.Defaults["FIRST_EVENT_TIMEOUT"],
+					Description: "Per-attempt timeout waiting for the first upstream event (off or positive seconds)",
+				},
+				{
+					Name:        "max_account_switches",
+					Type:        pluginapi.ConfigFieldTypeInteger,
+					Default:     -1,
+					Description: "Maximum account switches per request for non-quota failures (-1 tries all available accounts)",
+				},
+				{
+					Name:        "max_quota_switches",
+					Type:        pluginapi.ConfigFieldTypeString,
+					Default:     config.Defaults["MAX_QUOTA_SWITCHES"],
+					Description: "Maximum account switches per request on quota exhaustion (off, 0, or positive integer)",
+				},
+				{
+					Name:        "account_switch_interval",
+					Type:        pluginapi.ConfigFieldTypeString,
+					Default:     config.Defaults["ACCOUNT_SWITCH_INTERVAL"],
+					Description: "Minimum delay before switching accounts within a request (off or positive seconds)",
+				},
+				{
+					Name:        "task_thinking",
+					Type:        pluginapi.ConfigFieldTypeBoolean,
+					Default:     false,
+					Description: "Expose chat thinking levels on -task models and allow explicit thinking level selection",
 				},
 				{
 					Name:        "hidden_models",

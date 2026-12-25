@@ -35,6 +35,11 @@ type PluginConfig struct {
 	InitTimeout           string            `json:"init_timeout" yaml:"init_timeout"`
 	FirstEventHedge       string            `json:"first_event_hedge" yaml:"first_event_hedge"`
 	FirstEventHedgeModels string            `json:"first_event_hedge_models" yaml:"first_event_hedge_models"`
+	FirstEventTimeout     string            `json:"first_event_timeout" yaml:"first_event_timeout"`
+	MaxAccountSwitches    *int              `json:"max_account_switches" yaml:"max_account_switches"`
+	MaxQuotaSwitches      string            `json:"max_quota_switches" yaml:"max_quota_switches"`
+	AccountSwitchInterval string            `json:"account_switch_interval" yaml:"account_switch_interval"`
+	TaskThinking          *bool             `json:"task_thinking" yaml:"task_thinking"`
 	PerAccountConcurrency *int              `json:"per_account_concurrency" yaml:"per_account_concurrency"`
 	RoutingStrategy       string            `json:"routing_strategy" yaml:"routing_strategy"`
 	AccountOrder          string            `json:"account_order" yaml:"account_order"`
@@ -112,6 +117,21 @@ func ParsePluginConfig(raw []byte) (PluginConfig, config.Config, string, error) 
 			}
 			if pcfg.FirstEventHedgeModels == "" {
 				pcfg.FirstEventHedgeModels = opt.FirstEventHedgeModels
+			}
+			if pcfg.FirstEventTimeout == "" {
+				pcfg.FirstEventTimeout = opt.FirstEventTimeout
+			}
+			if pcfg.MaxAccountSwitches == nil {
+				pcfg.MaxAccountSwitches = opt.MaxAccountSwitches
+			}
+			if pcfg.MaxQuotaSwitches == "" {
+				pcfg.MaxQuotaSwitches = opt.MaxQuotaSwitches
+			}
+			if pcfg.AccountSwitchInterval == "" {
+				pcfg.AccountSwitchInterval = opt.AccountSwitchInterval
+			}
+			if pcfg.TaskThinking == nil {
+				pcfg.TaskThinking = opt.TaskThinking
 			}
 			if pcfg.PerAccountConcurrency == nil {
 				pcfg.PerAccountConcurrency = opt.PerAccountConcurrency
@@ -208,11 +228,27 @@ func ParsePluginConfig(raw []byte) (PluginConfig, config.Config, string, error) 
 
 	firstEventHedge := strings.ToLower(strings.TrimSpace(pcfg.FirstEventHedge))
 	if firstEventHedge == "" {
-		firstEventHedge = "auto"
+		firstEventHedge = config.Defaults["FIRST_EVENT_HEDGE"]
 	}
 	firstEventHedgeModels := config.SplitList(config.Defaults["FIRST_EVENT_HEDGE_MODELS"])
 	if s := strings.TrimSpace(pcfg.FirstEventHedgeModels); s != "" {
 		firstEventHedgeModels = config.SplitList(s)
+	}
+	firstEventTimeout := strings.ToLower(strings.TrimSpace(pcfg.FirstEventTimeout))
+	if firstEventTimeout == "" {
+		firstEventTimeout = config.Defaults["FIRST_EVENT_TIMEOUT"]
+	}
+	maxAccountSwitches := -1
+	if pcfg.MaxAccountSwitches != nil && *pcfg.MaxAccountSwitches >= 0 {
+		maxAccountSwitches = *pcfg.MaxAccountSwitches
+	}
+	maxQuotaSwitches := strings.ToLower(strings.TrimSpace(pcfg.MaxQuotaSwitches))
+	if maxQuotaSwitches == "" {
+		maxQuotaSwitches = config.Defaults["MAX_QUOTA_SWITCHES"]
+	}
+	accountSwitchInterval := strings.ToLower(strings.TrimSpace(pcfg.AccountSwitchInterval))
+	if accountSwitchInterval == "" {
+		accountSwitchInterval = config.Defaults["ACCOUNT_SWITCH_INTERVAL"]
 	}
 	concurrency := 2
 	if pcfg.PerAccountConcurrency != nil && *pcfg.PerAccountConcurrency > 0 {
@@ -273,12 +309,17 @@ func ParsePluginConfig(raw []byte) (PluginConfig, config.Config, string, error) 
 		InitTimeout:           initTimeout,
 		FirstEventHedge:       firstEventHedge,
 		FirstEventHedgeModels: firstEventHedgeModels,
+		FirstEventTimeout:     firstEventTimeout,
+		MaxAccountSwitches:    maxAccountSwitches,
+		MaxQuotaSwitches:      maxQuotaSwitches,
+		AccountSwitchInterval: accountSwitchInterval,
 		AccountOrder:          accountOrder,
 		ModelAccounts:         modelAccounts,
 		ModelMapping:          modelMapping,
 		HiddenModels:          hiddenModels,
 		SaveHistory:           boolOrDefault(pcfg.SaveHistory, false),
 		ContinueSession:       boolOrDefault(pcfg.ContinueSession, false),
+		TaskThinking:          boolOrDefault(pcfg.TaskThinking, false),
 		NonstreamKeepalive:    true,
 		FakeStream:            boolOrDefault(pcfg.FakeStream, false),
 		LogLevel:              logLevel,
