@@ -46,8 +46,13 @@ func TestPluginLifecycleAndCapabilities(t *testing.T) {
 	if !strings.Contains(string(regJSON), `"Name":"gemini-web2api"`) {
 		t.Fatalf("unexpected registration metadata: %s", string(regJSON))
 	}
-	if !strings.Contains(string(regJSON), `"Version":"1.0.13"`) || !strings.Contains(string(regJSON), `"continue_session"`) || !strings.Contains(string(regJSON), `"hidden_models"`) {
-		t.Fatalf("expected version 1.0.13, continue_session and hidden_models config fields: %s", string(regJSON))
+	if !strings.Contains(string(regJSON), `"Version":"1.1.0"`) ||
+		!strings.Contains(string(regJSON), `"continue_session"`) ||
+		!strings.Contains(string(regJSON), `"hidden_models"`) ||
+		!strings.Contains(string(regJSON), `"login_browser"`) ||
+		!strings.Contains(string(regJSON), `"camoufox_path"`) ||
+		!strings.Contains(string(regJSON), `"chrome_path"`) {
+		t.Fatalf("expected version 1.1.0 and browser isolation config fields: %s", string(regJSON))
 	}
 	if !strings.Contains(string(regJSON), `"executor":true`) || !strings.Contains(string(regJSON), `"auth_provider":true`) {
 		t.Fatalf("missing expected capabilities: %s", string(regJSON))
@@ -186,7 +191,7 @@ func TestPluginLifecycleAndCapabilities(t *testing.T) {
 		t.Fatalf("management.handle UI failed: %v", err)
 	}
 	uiResp := uiRes.(pluginapi.ManagementResponse)
-	if uiResp.StatusCode != http.StatusOK || !strings.Contains(string(uiResp.Body), "启动本机 Chrome 无痕登录") {
+	if uiResp.StatusCode != http.StatusOK || !strings.Contains(string(uiResp.Body), "启动本机隔离浏览器登录") || !strings.Contains(string(uiResp.Body), "loginBrowserMode") {
 		t.Fatalf("unexpected UI response: status=%d len=%d", uiResp.StatusCode, len(uiResp.Body))
 	}
 
@@ -213,8 +218,33 @@ func TestPluginLifecycleAndCapabilities(t *testing.T) {
 		t.Fatalf("management.handle status failed: %v", err)
 	}
 	statusResp := statusRes.(pluginapi.ManagementResponse)
-	if statusResp.StatusCode != http.StatusOK || !strings.Contains(string(statusResp.Body), `"routing_strategy":"round-robin"`) || !strings.Contains(string(statusResp.Body), `"chrome_available"`) {
+	if statusResp.StatusCode != http.StatusOK ||
+		!strings.Contains(string(statusResp.Body), `"routing_strategy":"round-robin"`) ||
+		!strings.Contains(string(statusResp.Body), `"chrome_available"`) ||
+		!strings.Contains(string(statusResp.Body), `"camoufox_available"`) ||
+		!strings.Contains(string(statusResp.Body), `"isolation_level"`) {
 		t.Fatalf("unexpected status response: %s", string(statusResp.Body))
+	}
+
+	// Reconfigure with login_browser: chrome and verify status reflects chrome preference.
+	reconfChromeYAML := []byte("data_dir: " + filepath.ToSlash(tmpDir) + "\nauto_start: false\nlogin_browser: chrome\n")
+	reconfChromeReq, _ := json.Marshal(map[string]any{
+		"config_yaml":    reconfChromeYAML,
+		"schema_version": pluginabi.SchemaVersion,
+	})
+	if _, err := p.HandleMethod(pluginabi.MethodPluginReconfigure, reconfChromeReq); err != nil {
+		t.Fatalf("plugin.reconfigure login_browser=chrome failed: %v", err)
+	}
+	statusChromeRes, err := p.HandleMethod(pluginabi.MethodManagementHandle, statusReq)
+	if err != nil {
+		t.Fatalf("status after reconfigure failed: %v", err)
+	}
+	if !strings.Contains(string(statusChromeRes.(pluginapi.ManagementResponse).Body), `"preferred":"chrome"`) {
+		t.Fatalf("expected preferred=chrome in status response, got: %s", string(statusChromeRes.(pluginapi.ManagementResponse).Body))
+	}
+	// Restore default auto mode for subsequent checks.
+	if _, err := p.HandleMethod(pluginabi.MethodPluginReconfigure, regReq); err != nil {
+		t.Fatalf("restore plugin.reconfigure failed: %v", err)
 	}
 
 	t.Setenv("GEMINI_WEB2API_NO_AUTO_BROWSER", "1")
@@ -225,6 +255,12 @@ func TestPluginLifecycleAndCapabilities(t *testing.T) {
 	startResp := startRes.(pluginapi.AuthLoginStartResponse)
 	if startResp.URL != "http://127.0.0.1:8317/v0/resource/plugins/gemini-web2api/accounts" {
 		t.Fatalf("expected valid full URL in AuthLoginStartResponse, got %q", startResp.URL)
+	}
+	if _, ok := startResp.Metadata["camoufox_available"]; !ok {
+		t.Fatalf("expected camoufox_available in AuthLoginStartResponse.Metadata, got %+v", startResp.Metadata)
+	}
+	if _, ok := startResp.Metadata["isolation_level"]; !ok {
+		t.Fatalf("expected isolation_level in AuthLoginStartResponse.Metadata, got %+v", startResp.Metadata)
 	}
 
 	// 7. executor.identifier & executor.count_tokens

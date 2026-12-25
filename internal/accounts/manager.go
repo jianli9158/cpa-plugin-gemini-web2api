@@ -340,8 +340,13 @@ func (m *Manager) register(account auth.LoadedAccount, previous *managed, firstD
 	proxy, source := m.accountProxy(account)
 	account.ProxyURL = proxy
 	info := balancer.AccountInfo{Source: "cookie", Profile: account.Profile, Proxy: proxy, ProxySource: source}
-	if account.OAuth != nil {
+	switch {
+	case account.OAuth != nil:
 		info.Source = "chrome"
+	case strings.EqualFold(account.Browser, chromeauth.BrowserSourceCamoufox):
+		info.Source = chromeauth.BrowserSourceCamoufox
+	case strings.EqualFold(account.Browser, chromeauth.BrowserSourceChromeIncognito):
+		info.Source = chromeauth.BrowserSourceChromeIncognito
 	}
 	if account.File != nil {
 		info.Path = account.File.Path()
@@ -692,6 +697,7 @@ func (m *Manager) Remove(accountID string) error {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("删除认证状态 %s: %w", path, err)
 		}
+		_ = os.Remove(filepath.Join(filepath.Dir(path), chromeauth.CamoufoxFingerprintFileName))
 		_ = os.Remove(filepath.Dir(path))
 	}
 	logging.Info(accountID, "账号已删除")

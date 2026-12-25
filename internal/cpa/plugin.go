@@ -38,6 +38,8 @@ type loginSessionState struct {
 	CreatedAt       time.Time
 	InitialAccounts map[string]struct{}
 	Provider        string
+	BrowserEngine   string
+	FallbackReason  string
 	Done            bool
 	AccountID       string
 	Email           string
@@ -331,6 +333,25 @@ func (p *Plugin) handleRegister(raw []byte) (any, error) {
 					Type:        pluginapi.ConfigFieldTypeString,
 					Default:     config.Defaults["HIDDEN_MODELS"],
 					Description: "Comma-separated model IDs (or predefined-gems) hidden from public API; set empty string to expose all",
+				},
+				{
+					Name:        "login_browser",
+					Type:        pluginapi.ConfigFieldTypeEnum,
+					Default:     "auto",
+					EnumValues:  []string{"auto", "camoufox", "chrome"},
+					Description: "Local login browser strategy: auto (prefer installed Camoufox for fingerprint isolation, fallback to Chrome), camoufox, or chrome (never auto-downloads binaries)",
+				},
+				{
+					Name:        "camoufox_path",
+					Type:        pluginapi.ConfigFieldTypeString,
+					Default:     "",
+					Description: "Optional path to a locally installed Camoufox executable or macOS Camoufox.app bundle",
+				},
+				{
+					Name:        "chrome_path",
+					Type:        pluginapi.ConfigFieldTypeString,
+					Default:     "",
+					Description: "Optional path to a locally installed Chrome / Chromium / Edge / Brave executable",
 				},
 			},
 		},

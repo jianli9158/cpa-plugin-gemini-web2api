@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Mag1cFall/Gemini-Web2API/internal/app"
+	"github.com/Mag1cFall/Gemini-Web2API/internal/chromeauth"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/config"
 	"gopkg.in/yaml.v3"
 )
@@ -53,6 +54,9 @@ type PluginConfig struct {
 	SyncAuthFiles         *bool             `json:"sync_auth_files" yaml:"sync_auth_files"`
 	FakeStream            *bool             `json:"fake_stream" yaml:"fake_stream"`
 	ModelPrefix           string            `json:"model_prefix" yaml:"model_prefix"`
+	LoginBrowser          string            `json:"login_browser" yaml:"login_browser"`
+	CamoufoxPath          string            `json:"camoufox_path" yaml:"camoufox_path"`
+	ChromePath            string            `json:"chrome_path" yaml:"chrome_path"`
 	Options               *PluginConfig     `json:"options,omitempty" yaml:"options,omitempty"`
 }
 
@@ -171,6 +175,15 @@ func ParsePluginConfig(raw []byte) (PluginConfig, config.Config, string, error) 
 			}
 			if pcfg.ModelPrefix == "" {
 				pcfg.ModelPrefix = opt.ModelPrefix
+			}
+			if pcfg.LoginBrowser == "" {
+				pcfg.LoginBrowser = opt.LoginBrowser
+			}
+			if pcfg.CamoufoxPath == "" {
+				pcfg.CamoufoxPath = opt.CamoufoxPath
+			}
+			if pcfg.ChromePath == "" {
+				pcfg.ChromePath = opt.ChromePath
 			}
 		}
 	}
@@ -333,6 +346,9 @@ func ParsePluginConfig(raw []byte) (PluginConfig, config.Config, string, error) 
 	pcfg.DataDir = dataDir
 	pcfg.AccountsDir = accountsDir
 	pcfg.ModelPrefix = strings.TrimSpace(pcfg.ModelPrefix)
+	pcfg.LoginBrowser = chromeauth.NormalizeBrowserPreference(pcfg.LoginBrowser)
+	pcfg.CamoufoxPath = strings.TrimSpace(pcfg.CamoufoxPath)
+	pcfg.ChromePath = strings.TrimSpace(pcfg.ChromePath)
 	return pcfg, cfg, dataDir, nil
 }
 
