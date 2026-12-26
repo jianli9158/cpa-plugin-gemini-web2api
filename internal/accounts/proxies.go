@@ -62,14 +62,14 @@ func (m *Manager) requestProxyCheck() {
 	}
 }
 
-// watchProxies 启动后立即检测代理池，之后按间隔或收到请求时检测，直到服务停止
-func (m *Manager) watchProxies() {
+// watchProxies 启动后立即检测代理池，之后按间隔或收到请求时检测，直到服务停止或暂停
+func (m *Manager) watchProxies(ctx context.Context) {
 	ticker := time.NewTicker(proxyCheckInterval)
 	defer ticker.Stop()
 	for {
-		m.CheckProxies(m.ctx)
+		m.CheckProxies(ctx)
 		select {
-		case <-m.ctx.Done():
+		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		case <-m.proxyCheck:

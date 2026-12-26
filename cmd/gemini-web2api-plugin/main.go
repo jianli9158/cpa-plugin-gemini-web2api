@@ -62,7 +62,9 @@ import "C"
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -96,7 +98,9 @@ func cliproxyPluginInit(host *C.cliproxy_host_api, out *C.cliproxy_plugin_api) C
 	if host == nil || out == nil || uint32(host.abi_version) != pluginabi.ABIVersion {
 		return -1
 	}
-	hostAPI.Store(host)
+	copied := new(C.cliproxy_host_api)
+	*copied = *host
+	hostAPI.Store(copied)
 	getPlugin().SetHostCall(callHostABI)
 	C.fill_plugin_api(out)
 	return 0
@@ -107,15 +111,23 @@ func cliproxyPluginCall(method *C.char, reqPtr *C.uint8_t, reqLen C.size_t, resp
 	if method == nil || resp == nil {
 		return -1
 	}
+	if uint64(reqLen) > math.MaxInt32 {
+		rawErr, _ := pluginabi.NewErrorEnvelope("payload_too_large", "request payload exceeds 2GiB ABI limit", 413)
+		writeResponse(resp, rawErr)
+		return 0
+	}
 	methodName := C.GoString(method)
 	var raw []byte
 	if reqPtr != nil && reqLen > 0 {
-		raw = C.GoBytes(unsafe.Pointer(reqPtr), C.int(reqLen))
+		src := unsafe.Slice((*byte)(unsafe.Pointer(reqPtr)), int(reqLen))
+		raw = make([]byte, len(src))
+		copy(raw, src)
 	}
 
 	result, err := safeHandleMethod(methodName, raw)
 	if err != nil {
-		if pluginErr, ok := err.(*pluginabi.Error); ok && pluginErr != nil {
+		var pluginErr *pluginabi.Error
+		if errors.As(err, &pluginErr) && pluginErr != nil {
 			rawErr, _ := pluginabi.NewErrorEnvelope(pluginErr.Code, pluginErr.Message, pluginErr.HTTPStatus)
 			writeResponse(resp, rawErr)
 			return 0
@@ -216,7 +228,13 @@ func callHostABI(method string, payload []byte) ([]byte, error) {
 		return json.Marshal(pluginabi.Envelope{OK: true})
 	}
 	defer C.invoke_host_free(host, response.ptr, response.len)
-	return C.GoBytes(response.ptr, C.int(response.len)), nil
+	if uint64(response.len) > math.MaxInt32 {
+		return nil, fmt.Errorf("host call %s response exceeds 2GiB ABI limit", method)
+	}
+	src := unsafe.Slice((*byte)(response.ptr), int(response.len))
+	out := make([]byte, len(src))
+	copy(out, src)
+	return out, nil
 }
 
 func main() {}

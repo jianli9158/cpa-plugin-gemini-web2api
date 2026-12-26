@@ -109,7 +109,7 @@ func (p *Plugin) handleAuthParse(raw []byte) (any, error) {
 		return pluginapi.AuthParseResponse{Handled: false}, nil
 	}
 
-	authData, err := p.parseAndSyncAuthPayload(p.ctx, req.FileName, req.RawJSON, payload)
+	authData, err := p.parseAndSyncAuthPayload(p.baseContext(), req.FileName, req.RawJSON, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -358,7 +358,7 @@ func (p *Plugin) upsertAccountInRuntime(
 	if targetID != "" {
 		if actualID, stateName, _, exists := rt.Pool.LookupAccount(targetID); exists && stateName != balancer.StateAuthRequired {
 			if stateName == balancer.StateInitializing {
-				rt.Accounts.WaitFirstInit(p.ctx, actualID)
+				rt.Accounts.WaitFirstInit(p.baseContext(), actualID)
 			}
 			return actualID, nil
 		}
@@ -439,7 +439,7 @@ func (p *Plugin) handleAuthLoginStart(raw []byte) (any, error) {
 	p.loginStates[stateID] = session
 	p.loginStateMu.Unlock()
 
-	proxyURL := strings.TrimSpace(p.appCfg.ProxyURL)
+	proxyURL := strings.TrimSpace(p.AppConfig().ProxyURL)
 	if proxyURL == "" {
 		proxyURL = strings.TrimSpace(req.Host.ProxyURL)
 	}
@@ -450,6 +450,7 @@ func (p *Plugin) handleAuthLoginStart(raw []byte) (any, error) {
 	if os.Getenv("GEMINI_WEB2API_NO_AUTO_BROWSER") == "" {
 		if browserStatus.SelectedBinary != "" && p.chromeLogin.TryLock() {
 			loginReq := p.buildIsolatedLoginRequest(rt, proxyURL, "", "")
+			loginCtx := p.baseContext()
 			go func(state string, reqParams chromeauth.IsolatedLoginRequest, cbID string) {
 				defer p.chromeLogin.Unlock()
 				defer func() {
@@ -463,7 +464,7 @@ func (p *Plugin) handleAuthLoginStart(raw []byte) (any, error) {
 					}
 				}()
 
-				res, loginErr := chromeauth.RunIncognitoLogin(p.ctx, reqParams)
+				res, loginErr := chromeauth.RunIncognitoLogin(loginCtx, reqParams)
 				var importedID string
 				if loginErr == nil {
 					if stateBytes, mErr := json.MarshalIndent(res.StorageState, "", "  "); mErr == nil {
@@ -672,7 +673,7 @@ func (p *Plugin) buildAuthDataForAccountID(rt *app.PluginRuntime, accountID stri
 	}
 	accStatus := findPoolAccountStatus(rt, accountID)
 	if accStatus != nil && accStatus.State == balancer.StateInitializing {
-		rt.Accounts.WaitFirstInit(p.ctx, accStatus.AccountID)
+		rt.Accounts.WaitFirstInit(p.baseContext(), accStatus.AccountID)
 		accStatus = findPoolAccountStatus(rt, accountID)
 	}
 	cleanID := strings.ToLower(strings.TrimSpace(accountID))

@@ -309,6 +309,18 @@ func expandCamoufoxCandidate(raw string) []string {
 	return out
 }
 
+func hasFirefoxEngineFiles(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	for _, marker := range []string{"omni.ja", "xul.dll", "libxul.so", "XUL", "platform.ini"} {
+		if info, err := os.Stat(filepath.Join(dir, marker)); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
 func validateLocalCamoufox(candidate string) (string, string, bool) {
 	absPath, err := filepath.Abs(candidate)
 	if err != nil {
@@ -335,9 +347,12 @@ func validateLocalCamoufox(candidate string) (string, string, bool) {
 		}
 	}
 	if !isCamoufox {
-		// Accept executables explicitly named camoufox/camoufox-bin/camoufox.exe even if packaged without standard application.ini layout.
-		base := strings.ToLower(filepath.Base(absPath))
-		if base == "camoufox" || base == "camoufox-bin" || base == "camoufox.exe" {
+		// Reject Python CLI wrappers (pip/uv/pipx `camoufox`) by requiring Firefox/Gecko engine files
+		// alongside the executable when standard Camoufox metadata files are absent.
+		base := strings.ToLower(filepath.Base(resolved))
+		dir := filepath.Dir(resolved)
+		if (base == "camoufox" || base == "camoufox-bin" || base == "camoufox.exe") &&
+			(hasFirefoxEngineFiles(dir) || hasFirefoxEngineFiles(filepath.Join(filepath.Dir(dir), "Resources"))) {
 			isCamoufox = true
 		}
 	}

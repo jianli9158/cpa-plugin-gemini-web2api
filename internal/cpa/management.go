@@ -27,18 +27,38 @@ type rpcManagementRegistrationResponse struct {
 	Resources []pluginapi.ResourceRoute   `json:"resources,omitempty"`
 }
 
+const browserDetectionCacheTTL = 30 * time.Second
+
 func (p *Plugin) detectLoginBrowser(preferredOverride string) chromeauth.BrowserStatus {
 	cfg := p.Config()
 	preferred := strings.TrimSpace(preferredOverride)
 	if preferred == "" {
 		preferred = cfg.LoginBrowser
 	}
-	return chromeauth.DetectBrowserStatus(chromeauth.BrowserDetectionOptions{
+	opts := chromeauth.BrowserDetectionOptions{
 		Preferred:    preferred,
 		CamoufoxPath: cfg.CamoufoxPath,
 		ChromePath:   cfg.ChromePath,
 		DataDir:      cfg.DataDir,
-	})
+	}
+	now := time.Now()
+	p.browserCacheMu.Lock()
+	if p.browserCache != nil && p.browserCache.key == opts && now.Before(p.browserCache.expiresAt) {
+		status := p.browserCache.status
+		p.browserCacheMu.Unlock()
+		return status
+	}
+	p.browserCacheMu.Unlock()
+
+	status := chromeauth.DetectBrowserStatus(opts)
+	p.browserCacheMu.Lock()
+	p.browserCache = &browserCacheEntry{
+		key:       opts,
+		status:    status,
+		expiresAt: time.Now().Add(browserDetectionCacheTTL),
+	}
+	p.browserCacheMu.Unlock()
+	return status
 }
 
 func (p *Plugin) buildIsolatedLoginRequest(rt *app.PluginRuntime, proxy string, accountID string, preferredEngine string) chromeauth.IsolatedLoginRequest {
@@ -96,7 +116,7 @@ func (p *Plugin) handleCLIRun(raw []byte) (any, error) {
 	}
 
 	if flag, ok := req.TriggeredFlags["gemini-web2api-login"]; ok && flag.Set && strings.EqualFold(flag.Value, "true") {
-		res, err := chromeauth.RunIncognitoLogin(p.ctx, p.buildIsolatedLoginRequest(rt, p.appCfg.ProxyURL, "", ""))
+		res, err := chromeauth.RunIncognitoLogin(p.baseContext(), p.buildIsolatedLoginRequest(rt, p.AppConfig().ProxyURL, "", ""))
 		if err != nil {
 			return pluginapi.CommandLineExecutionResponse{
 				ExitCode: 1,
@@ -250,7 +270,13 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 
 	case method == http.MethodPost && path == "/v0/management/gemini-web2api/service/start":
 		p.serviceStopped.Store(false)
-		go rt.StartBackground(boolOrDefault(p.Config().GuestEnabled, true))
+		guestEnabled := boolOrDefault(p.Config().GuestEnabled, true)
+		go func() {
+			rt.StartBackground(guestEnabled)
+			if rt.Accounts != nil {
+				rt.Accounts.Resume(guestEnabled)
+			}
+		}()
 		if boolOrDefault(p.Config().SyncAuthFiles, true) {
 			p.setHostAuthFilesDisabled(rt, false)
 		}
@@ -258,6 +284,9 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 
 	case method == http.MethodPost && path == "/v0/management/gemini-web2api/service/stop":
 		p.serviceStopped.Store(true)
+		if rt.Accounts != nil {
+			rt.Accounts.Pause()
+		}
 		if boolOrDefault(p.Config().SyncAuthFiles, true) {
 			p.setHostAuthFilesDisabled(rt, true)
 		}
@@ -290,9 +319,9 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 		}
 		proxy := strings.TrimSpace(body.Proxy)
 		if proxy == "" {
-			proxy = p.appCfg.ProxyURL
+			proxy = p.AppConfig().ProxyURL
 		}
-		res, err := chromeauth.RunIncognitoLogin(p.ctx, p.buildIsolatedLoginRequest(rt, proxy, body.AccountID, body.Browser))
+		res, err := chromeauth.RunIncognitoLogin(p.baseContext(), p.buildIsolatedLoginRequest(rt, proxy, body.AccountID, body.Browser))
 		if err != nil {
 			return jsonManagementResponse(http.StatusBadRequest, map[string]any{"error": err.Error()}), nil
 		}
@@ -305,6 +334,9 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 			return jsonManagementResponse(http.StatusBadRequest, map[string]any{"error": err.Error()}), nil
 		}
 		p.serviceStopped.Store(false)
+		if rt.Accounts != nil {
+			rt.Accounts.Resume(boolOrDefault(p.Config().GuestEnabled, true))
+		}
 		_ = p.SyncAccountIDToHostAuth(req.HostCallbackID, importedID)
 		return jsonManagementResponse(http.StatusCreated, map[string]any{
 			"account": map[string]any{
@@ -336,9 +368,9 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 		}
 		proxy := strings.TrimSpace(body.Proxy)
 		if proxy == "" {
-			proxy = p.appCfg.ProxyURL
+			proxy = p.AppConfig().ProxyURL
 		}
-		res, err := chromeauth.RunIncognitoLogin(p.ctx, p.buildIsolatedLoginRequest(rt, proxy, body.AccountID, body.Browser))
+		res, err := chromeauth.RunIncognitoLogin(p.baseContext(), p.buildIsolatedLoginRequest(rt, proxy, body.AccountID, body.Browser))
 		if err != nil {
 			return jsonManagementResponse(http.StatusBadRequest, map[string]any{"error": err.Error()}), nil
 		}
@@ -351,6 +383,9 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 			return jsonManagementResponse(http.StatusBadRequest, map[string]any{"error": err.Error()}), nil
 		}
 		p.serviceStopped.Store(false)
+		if rt.Accounts != nil {
+			rt.Accounts.Resume(boolOrDefault(p.Config().GuestEnabled, true))
+		}
 		_ = p.SyncAccountIDToHostAuth(req.HostCallbackID, importedID)
 		return jsonManagementResponse(http.StatusOK, map[string]any{
 			"account": map[string]any{
@@ -401,7 +436,7 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 			rawState, _ := json.MarshalIndent(st, "", "  ")
 			importedID, err = rt.Accounts.ImportState(rawState)
 		} else if strings.TrimSpace(body.Cookies) != "" {
-			importedID, err = rt.Accounts.ImportCookie(p.ctx, body.Cookies, accID, strings.TrimSpace(body.Proxy), body.AuthUser)
+			importedID, err = rt.Accounts.ImportCookie(p.baseContext(), body.Cookies, accID, strings.TrimSpace(body.Proxy), body.AuthUser)
 		} else {
 			return jsonManagementResponse(http.StatusBadRequest, map[string]any{"error": "cookies or storage_state is required"}), nil
 		}
@@ -409,6 +444,9 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 			return jsonManagementResponse(http.StatusBadRequest, map[string]any{"error": err.Error()}), nil
 		}
 		p.serviceStopped.Store(false)
+		if rt.Accounts != nil {
+			rt.Accounts.Resume(boolOrDefault(p.Config().GuestEnabled, true))
+		}
 		_ = p.SyncAccountIDToHostAuth(req.HostCallbackID, importedID)
 		return jsonManagementResponse(http.StatusCreated, map[string]any{
 			"account": map[string]any{"id": importedID},
@@ -631,13 +669,15 @@ func (p *Plugin) buildStatusManagementResponse(rt *app.PluginRuntime) pluginapi.
 		guestState = poolStatus.Guest.State
 	}
 
+	pluginCfg := p.Config()
+	appCfg := p.AppConfig()
 	return jsonManagementResponse(http.StatusOK, map[string]any{
 		"status": map[string]any{
 			"state":            stateStr,
 			"running":          !isStopped,
 			"ready":            poolStatus.Ready() && !isStopped,
 			"guest_state":      guestState,
-			"routing_strategy": p.appCfg.RoutingStrategy,
+			"routing_strategy": appCfg.RoutingStrategy,
 			"accounts": map[string]any{
 				"total":         poolStatus.Total,
 				"ready":         poolStatus.Available,
@@ -654,8 +694,8 @@ func (p *Plugin) buildStatusManagementResponse(rt *app.PluginRuntime) pluginapi.
 		"cooldowns":        cooldowns,
 		"active_requests":  logging.ActiveRequests(),
 		"models_count":     len(models),
-		"data_dir":           p.pluginCfg.DataDir,
-		"accounts_dir":       p.pluginCfg.AccountsDir,
+		"data_dir":           pluginCfg.DataDir,
+		"accounts_dir":       pluginCfg.AccountsDir,
 		"camoufox_available": browserStatus.CamoufoxAvailable,
 		"camoufox_binary":    browserStatus.CamoufoxBinary,
 		"camoufox_version":   browserStatus.CamoufoxVersion,

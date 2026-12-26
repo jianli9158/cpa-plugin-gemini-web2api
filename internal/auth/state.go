@@ -250,20 +250,30 @@ func (f *File) Metadata() Metadata {
 	return f.state.Metadata
 }
 
-// SetDisabled 修改账号停用标记并写回
+// SetDisabled 修改账号停用标记并写回；写盘失败时恢复内存状态
 func (f *File) SetDisabled(disabled bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	prev := f.state.Metadata.Disabled
 	f.state.Metadata.Disabled = disabled
-	return f.writeLocked()
+	if err := f.writeLocked(); err != nil {
+		f.state.Metadata.Disabled = prev
+		return err
+	}
+	return nil
 }
 
-// SetProxy 修改账号固定代理并写回，空值表示从代理池分配，direct 表示直连
+// SetProxy 修改账号固定代理并写回，空值表示从代理池分配，direct 表示直连；写盘失败时恢复内存状态
 func (f *File) SetProxy(proxy string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	prev := f.state.Metadata.Proxy
 	f.state.Metadata.Proxy = strings.TrimSpace(proxy)
-	return f.writeLocked()
+	if err := f.writeLocked(); err != nil {
+		f.state.Metadata.Proxy = prev
+		return err
+	}
+	return nil
 }
 
 // SetOAuthAndBound 更新续签材料、DBSC 会话登记与来源 Profile 并写回

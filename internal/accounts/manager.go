@@ -59,6 +59,11 @@ type Manager struct {
 	guestMu sync.Mutex
 	// initSlots 是各出口（代理 URL，直连为空）同时进行的账号初始化名额，由 mu 保护
 	initSlots map[string]chan struct{}
+	// proxyCancel 与 proxyDone 管理后台代理巡检协程的暂停与退出
+	proxyCancel context.CancelFunc
+	proxyDone   chan struct{}
+	// paused 表示服务已暂停，停止账号轮换、访客保活与代理巡检
+	paused bool
 }
 
 // initsPerExit 是同一出口上同时进行的账号初始化数
@@ -104,6 +109,9 @@ func (m *Manager) Settings() Settings {
 
 // Start 登记并启动全部账号与访客会话，返回后首轮初始化全部结束
 func (m *Manager) Start(accounts []auth.LoadedAccount) {
+	m.mu.Lock()
+	m.paused = false
+	m.mu.Unlock()
 	for _, account := range accounts {
 		m.proxies.SetFixed(account.ID, fixedProxy(account))
 	}
@@ -115,7 +123,152 @@ func (m *Manager) Start(accounts []auth.LoadedAccount) {
 	wait.Add(1)
 	m.launchGuest(nil, wait.Done)
 	wait.Wait()
-	go m.watchProxies()
+	m.startProxyWatcher()
+}
+
+func (m *Manager) startProxyWatcher() {
+	m.mu.Lock()
+	if m.paused || m.proxyCancel != nil || m.ctx.Err() != nil {
+		m.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(m.ctx)
+	done := make(chan struct{})
+	m.proxyCancel = cancel
+	m.proxyDone = done
+	m.mu.Unlock()
+	go func() {
+		defer close(done)
+		m.watchProxies(ctx)
+	}()
+}
+
+func (m *Manager) stopProxyWatcher() {
+	m.mu.Lock()
+	cancel := m.proxyCancel
+	done := m.proxyDone
+	m.proxyCancel = nil
+	m.proxyDone = nil
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		<-done
+	}
+}
+
+// Pause 暂停全部账号后台保活协程、访客重读与代理巡检，同时释放空闲连接
+func (m *Manager) Pause() {
+	m.mu.Lock()
+	if m.paused {
+		m.mu.Unlock()
+		return
+	}
+	m.paused = true
+	ids := append([]string(nil), m.order...)
+	m.mu.Unlock()
+
+	m.stopProxyWatcher()
+
+	m.guestMu.Lock()
+	m.mu.Lock()
+	guest := m.guest
+	m.guest = nil
+	m.mu.Unlock()
+	if guest != nil && guest.cancel != nil {
+		guest.cancel()
+		<-guest.done
+	}
+	if client := m.pool.Client(gemini.GuestID); client != nil {
+		client.CloseIdleConnections()
+	}
+	m.guestMu.Unlock()
+
+	for _, id := range ids {
+		unlock := m.operate(id)
+		_, _ = m.stop(id)
+		if client := m.pool.Client(id); client != nil {
+			client.CloseIdleConnections()
+		}
+		unlock()
+	}
+}
+
+// Resume 恢复被 Pause 暂停的账号轮换、访客保活与代理巡检
+func (m *Manager) Resume(guestEnabled bool) {
+	m.mu.Lock()
+	if !m.paused {
+		m.mu.Unlock()
+		return
+	}
+	m.paused = false
+	ids := append([]string(nil), m.order...)
+	m.mu.Unlock()
+
+	for _, id := range ids {
+		unlock := m.operate(id)
+		m.mu.Lock()
+		entry := m.accounts[id]
+		pausedNow := m.paused
+		m.mu.Unlock()
+		if !pausedNow && entry != nil && !entry.account.Disabled && entry.cancel == nil && m.ctx.Err() == nil {
+			m.launch(entry.account, nil, nil, func() {})
+		}
+		unlock()
+	}
+	if guestEnabled && m.ctx.Err() == nil {
+		m.guestMu.Lock()
+		m.mu.Lock()
+		hasGuest := m.guest != nil
+		pausedNow := m.paused
+		m.mu.Unlock()
+		if !hasGuest && !pausedNow {
+			m.launchGuest(nil, func() {})
+		}
+		m.guestMu.Unlock()
+	}
+	m.startProxyWatcher()
+}
+
+// Close 停止全部账号、访客及代理巡检协程，并关闭池内所有客户端的空闲连接与后台遥测
+func (m *Manager) Close() {
+	m.mu.Lock()
+	m.paused = true
+	m.mu.Unlock()
+	m.stopProxyWatcher()
+
+	m.guestMu.Lock()
+	m.mu.Lock()
+	guest := m.guest
+	m.guest = nil
+	ids := append([]string(nil), m.order...)
+	m.mu.Unlock()
+	if guest != nil && guest.cancel != nil {
+		guest.cancel()
+		<-guest.done
+	}
+	if client := m.pool.Client(gemini.GuestID); client != nil {
+		client.CloseIdleConnections()
+	}
+	m.guestMu.Unlock()
+
+	closed := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		unlock := m.operate(id)
+		_, _ = m.stop(id)
+		if client := m.pool.Client(id); client != nil {
+			client.CloseIdleConnections()
+		}
+		closed[id] = struct{}{}
+		unlock()
+	}
+	for _, acc := range m.pool.Status().Accounts {
+		if _, ok := closed[acc.AccountID]; ok {
+			continue
+		}
+		if client := m.pool.Client(acc.AccountID); client != nil {
+			client.CloseIdleConnections()
+		}
+	}
 }
 
 // guestReloadInterval 是访客会话重读首页与模型目录的间隔，与账号的默认轮换间隔相同
@@ -143,7 +296,11 @@ func (m *Manager) launchGuest(previous *managed, firstDone func()) {
 		return
 	}
 	if previous == nil {
+		oldClient := m.pool.Client(gemini.GuestID)
 		m.pool.SetClient(gemini.GuestID, client)
+		if oldClient != nil && oldClient != client {
+			oldClient.CloseIdleConnections()
+		}
 	}
 	ctx, cancel := context.WithCancel(m.ctx)
 	entry := &managed{cancel: cancel, done: make(chan struct{})}
@@ -287,17 +444,21 @@ func (m *Manager) WaitFirstInit(ctx context.Context, accountID string) {
 	}
 }
 
-// handover 在替换启动时让账号池改用 client，再停止 previous 的生命周期；previous 为 nil 时不做任何事
+// handover 在替换启动时让账号池改用 client，再停止 previous 的生命周期并回收旧客户端连接池；previous 为 nil 时不做任何事
 func (m *Manager) handover(accountID string, client *gemini.Client, previous *managed) {
 	if previous == nil {
 		return
 	}
+	oldClient := m.pool.Client(accountID)
 	if client != nil {
 		m.pool.SetClient(accountID, client)
 	}
 	if previous.cancel != nil {
 		previous.cancel()
 		<-previous.done
+	}
+	if oldClient != nil && oldClient != client {
+		oldClient.CloseIdleConnections()
 	}
 }
 
@@ -328,7 +489,11 @@ func (m *Manager) launch(account auth.LoadedAccount, previous *managed, firstDon
 		return
 	}
 	if previous == nil {
+		oldClient := m.pool.Client(account.ID)
 		m.pool.SetClient(account.ID, client)
+		if oldClient != nil && oldClient != client {
+			oldClient.CloseIdleConnections()
+		}
 	}
 	m.start(entry, func(ctx context.Context) {
 		m.run(ctx, account, client, previous, firstDone)
@@ -713,6 +878,9 @@ func (m *Manager) SetEnabled(accountID string, enabled bool) error {
 	}
 	if entry.account.File != nil {
 		if err := entry.account.File.SetDisabled(!enabled); err != nil {
+			if !entry.account.Disabled {
+				_ = m.restart(entry.account)
+			}
 			return err
 		}
 	}
@@ -746,6 +914,9 @@ func (m *Manager) SetProxy(accountID string, proxy string) error {
 	}
 	if entry.account.File != nil {
 		if err := entry.account.File.SetProxy(proxy); err != nil {
+			if !entry.account.Disabled {
+				_ = m.restart(entry.account)
+			}
 			return err
 		}
 	}

@@ -153,6 +153,42 @@ func TestDetectBrowserStatusAndZeroAutoDownload(t *testing.T) {
 	}
 }
 
+func TestValidateLocalCamoufoxRejectsPythonCLIWrapper(t *testing.T) {
+	tmp := t.TempDir()
+	wrapperDir := filepath.Join(tmp, "venv", "bin")
+	if err := os.MkdirAll(wrapperDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wrapperName := "camoufox"
+	if runtime.GOOS == "windows" {
+		wrapperName = "camoufox.exe"
+	}
+	wrapperPath := filepath.Join(wrapperDir, wrapperName)
+	if err := os.WriteFile(wrapperPath, []byte("#!/usr/bin/env python3\nimport click\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if bin, ver, ok := validateLocalCamoufox(wrapperPath); ok {
+		t.Fatalf("expected Python CLI wrapper %s to be rejected, got ok=true bin=%q ver=%q", wrapperPath, bin, ver)
+	}
+
+	// Placing a Firefox engine file alongside the binary must allow detection even without application.ini.
+	engineDir := filepath.Join(tmp, "camoufox-engine")
+	if err := os.MkdirAll(engineDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	engineBin := filepath.Join(engineDir, wrapperName)
+	if err := os.WriteFile(engineBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(engineDir, "omni.ja"), []byte("PK"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if bin, _, ok := validateLocalCamoufox(engineBin); !ok || bin == "" {
+		t.Fatalf("expected Camoufox binary with omni.ja engine file to be accepted, got ok=%v bin=%q", ok, bin)
+	}
+}
+
 func TestCamoufoxFingerprintPersistenceUpgradeAndEnvChunking(t *testing.T) {
 	tmp := t.TempDir()
 	accA := filepath.Join(tmp, "alice-gmail-com")
