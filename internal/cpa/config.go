@@ -396,7 +396,7 @@ func ParsePluginConfig(raw []byte) (PluginConfig, config.Config, string, error) 
 		SaveHistory:           boolOrDefault(pcfg.SaveHistory, false),
 		ContinueSession:       boolOrDefault(pcfg.ContinueSession, false),
 		TaskThinking:          boolOrDefault(pcfg.TaskThinking, false),
-		NonstreamKeepalive:    true,
+		NonstreamKeepalive:    false, // In-process httptest.NewRecorder buffers responses; keepalive newlines lock status 200 after 10s
 		FakeStream:            boolOrDefault(pcfg.FakeStream, false),
 		LogLevel:              logLevel,
 		RequestBodyLog:        boolOrDefault(pcfg.RequestBodyLog, false),

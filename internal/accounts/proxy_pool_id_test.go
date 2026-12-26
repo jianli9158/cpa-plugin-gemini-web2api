@@ -10,6 +10,7 @@ import (
 
 	"github.com/Mag1cFall/Gemini-Web2API/internal/auth"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/balancer"
+	"github.com/Mag1cFall/Gemini-Web2API/internal/gemini"
 )
 
 // TestSetProxyResolvesPoolProxyPassword 验证选中代理池中带密码的代理后，账号文件保存的是真实密码地址而非脱敏的 xxxxx
@@ -162,5 +163,93 @@ func TestSetEnabledWriteErrorRestartsAccountWorker(t *testing.T) {
 	mgr.mu.Unlock()
 	if !hasWorker {
 		t.Fatal("expected account lifecycle goroutine to be restarted after SetEnabled write failure")
+	}
+}
+
+func TestGuestDisabledPauseStartRaceAndCooldownPreservation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// 1. guest_enabled=false must never start guest in Start(), SetSettings(), or moveAccounts()
+	pool := balancer.NewAccountPool(time.Minute, time.Hour)
+	mgr := New(ctx, pool, Settings{
+		InitTimeout:   150 * time.Millisecond,
+		RetryInterval: time.Minute,
+		Proxy:         "http://127.0.0.1:18080",
+		AuthDir:       t.TempDir(),
+		GuestEnabled:  false,
+	})
+	defer mgr.Close()
+
+	mgr.Start(nil)
+	if st := pool.Status(); st.Guest != nil {
+		t.Fatalf("expected no guest in pool when GuestEnabled=false, got %+v", st.Guest)
+	}
+	mgr.SetSettings(Settings{
+		InitTimeout:   150 * time.Millisecond,
+		RetryInterval: time.Minute,
+		Proxy:         "http://127.0.0.1:18081",
+		AuthDir:       mgr.Settings().AuthDir,
+		Concurrency:   2,
+		GuestEnabled:  false,
+	})
+	if st := pool.Status(); st.Guest != nil {
+		t.Fatalf("expected SetSettings with GuestEnabled=false not to revive guest, got %+v", st.Guest)
+	}
+	mgr.moveAccounts([]string{gemini.GuestID})
+	if st := pool.Status(); st.Guest != nil {
+		t.Fatalf("expected moveAccounts not to revive disabled guest, got %+v", st.Guest)
+	}
+
+	// 2. Pause() before Start() must not be overwritten by Start(), and Pause() removes guest from pool
+	pool2 := balancer.NewAccountPool(time.Minute, time.Hour)
+	mgr2 := New(ctx, pool2, Settings{
+		InitTimeout:   150 * time.Millisecond,
+		RetryInterval: time.Minute,
+		AuthDir:       t.TempDir(),
+		GuestEnabled:  true,
+	})
+	defer mgr2.Close()
+
+	// Seed an account with an active global cooldown before Pause()
+	dummyClient, err := gemini.NewClient(gemini.AccountSource{ID: "cool@example.com"}, "", false)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	pool2.Add(dummyClient, "cool@example.com")
+	pool2.ReportFailure("cool@example.com", "", &gemini.ProtocolError{HTTPStatus: 429, Code: 1095, Message: "rate limit"})
+	if len(pool2.Cooldowns()) == 0 {
+		t.Fatal("expected active cooldown on cool@example.com")
+	}
+
+	mgr2.Pause()
+	if !mgr2.isPaused() {
+		t.Fatal("expected manager to be paused")
+	}
+	// Start called while paused must stay paused and launch no workers or guest
+	mgr2.Start([]auth.LoadedAccount{{ID: "cool@example.com"}})
+	if !mgr2.isPaused() {
+		t.Fatal("expected Start() not to clear paused flag set before Start()")
+	}
+	if st := pool2.Status(); st.Guest != nil {
+		t.Fatalf("expected no guest started while paused, got %+v", st.Guest)
+	}
+	mgr2.mu.Lock()
+	entry := mgr2.accounts["cool@example.com"]
+	hasWorkerWhilePaused := entry != nil && entry.cancel != nil
+	hasWatcherWhilePaused := mgr2.proxyCancel != nil
+	mgr2.mu.Unlock()
+	if hasWorkerWhilePaused || hasWatcherWhilePaused {
+		t.Fatalf("expected no worker (%v) or proxy watcher (%v) launched while paused", hasWorkerWhilePaused, hasWatcherWhilePaused)
+	}
+
+	// Resume(false) must restore saved cooldowns so MarkReady does not wipe them
+	mgr2.Resume(false)
+	pool2.MarkReady("cool@example.com")
+	if cds := pool2.Cooldowns(); len(cds) == 0 {
+		t.Fatalf("expected Pause -> Resume -> MarkReady to preserve unexpired cooldown")
+	}
+	if st := pool2.Status(); st.Guest != nil {
+		t.Fatalf("expected Resume(false) to keep guest absent from pool, got %+v", st.Guest)
 	}
 }

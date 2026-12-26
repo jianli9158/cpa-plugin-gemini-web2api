@@ -38,6 +38,8 @@ type Settings struct {
 	AuthDir string
 	// Concurrency 是每个账号同时进行的上游请求数
 	Concurrency int
+	// GuestEnabled 表示是否启用访客会话
+	GuestEnabled bool
 }
 
 // Manager 为每个账号运行初始化、失败恢复与 Cookie 轮换，并支持运行期增删
@@ -64,6 +66,10 @@ type Manager struct {
 	proxyDone   chan struct{}
 	// paused 表示服务已暂停，停止账号轮换、访客保活与代理巡检
 	paused bool
+	// guestEnabled 表示是否允许启动或自动重建访客会话
+	guestEnabled bool
+	// pausedCooldowns 在 Pause 期间按账号暂存尚未过期的运行期冷却，Resume 启动时恢复
+	pausedCooldowns map[string][]balancer.Cooldown
 }
 
 // initsPerExit 是同一出口上同时进行的账号初始化数
@@ -89,10 +95,31 @@ func New(ctx context.Context, pool *balancer.AccountPool, settings Settings) *Ma
 	manager := &Manager{
 		ctx: ctx, pool: pool, settings: settings, accounts: make(map[string]*managed),
 		proxies: proxypool.New(config.SplitList(settings.Proxy)), proxyCheck: make(chan struct{}, 1),
+		guestEnabled: settings.GuestEnabled,
 	}
 	pool.OnTransportError(manager.requestProxyCheck)
 	pool.OnCaptcha(manager.handleCaptcha)
 	return manager
+}
+
+// SetGuestEnabled 更新是否允许启动访客会话
+func (m *Manager) SetGuestEnabled(enabled bool) {
+	m.mu.Lock()
+	m.guestEnabled = enabled
+	m.settings.GuestEnabled = enabled
+	m.mu.Unlock()
+}
+
+func (m *Manager) isPaused() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.paused
+}
+
+func (m *Manager) isGuestEnabled() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.guestEnabled
 }
 
 // Pool 返回账号池
@@ -107,11 +134,8 @@ func (m *Manager) Settings() Settings {
 	return m.settings
 }
 
-// Start 登记并启动全部账号与访客会话，返回后首轮初始化全部结束
+// Start 登记并启动全部账号与访客会话，返回后首轮初始化全部结束；若启动前已进入 Pause，则仅登记账号不启动后台协程
 func (m *Manager) Start(accounts []auth.LoadedAccount) {
-	m.mu.Lock()
-	m.paused = false
-	m.mu.Unlock()
 	for _, account := range accounts {
 		m.proxies.SetFixed(account.ID, fixedProxy(account))
 	}
@@ -120,8 +144,10 @@ func (m *Manager) Start(accounts []auth.LoadedAccount) {
 		wait.Add(1)
 		m.launch(account, nil, nil, wait.Done)
 	}
-	wait.Add(1)
-	m.launchGuest(nil, wait.Done)
+	if m.isGuestEnabled() && !m.isPaused() {
+		wait.Add(1)
+		m.launchGuest(nil, wait.Done)
+	}
 	wait.Wait()
 	m.startProxyWatcher()
 }
@@ -156,14 +182,24 @@ func (m *Manager) stopProxyWatcher() {
 	}
 }
 
-// Pause 暂停全部账号后台保活协程、访客重读与代理巡检，同时释放空闲连接
+// Pause 暂停全部账号后台保活协程、访客重读与代理巡检，同时释放空闲连接并快照尚未到期的冷却状态
 func (m *Manager) Pause() {
+	cooldowns := m.pool.Cooldowns()
 	m.mu.Lock()
 	if m.paused {
 		m.mu.Unlock()
 		return
 	}
 	m.paused = true
+	if len(cooldowns) > 0 {
+		byAccount := make(map[string][]balancer.Cooldown)
+		for _, cd := range cooldowns {
+			byAccount[cd.Account] = append(byAccount[cd.Account], cd)
+		}
+		m.pausedCooldowns = byAccount
+	} else {
+		m.pausedCooldowns = nil
+	}
 	ids := append([]string(nil), m.order...)
 	m.mu.Unlock()
 
@@ -181,6 +217,8 @@ func (m *Manager) Pause() {
 	if client := m.pool.Client(gemini.GuestID); client != nil {
 		client.CloseIdleConnections()
 	}
+	m.pool.Remove(gemini.GuestID)
+	m.proxies.Release(gemini.GuestID)
 	m.guestMu.Unlock()
 
 	for _, id := range ids {
@@ -193,9 +231,29 @@ func (m *Manager) Pause() {
 	}
 }
 
-// Resume 恢复被 Pause 暂停的账号轮换、访客保活与代理巡检
+func (m *Manager) takePausedCooldowns(accountID string) []balancer.Cooldown {
+	m.mu.Lock()
+	saved := m.pausedCooldowns[accountID]
+	delete(m.pausedCooldowns, accountID)
+	m.mu.Unlock()
+	if len(saved) == 0 {
+		return nil
+	}
+	now := time.Now()
+	var active []balancer.Cooldown
+	for _, cd := range saved {
+		if now.Before(cd.Until) {
+			active = append(active, cd)
+		}
+	}
+	return active
+}
+
+// Resume 恢复被 Pause 暂停的账号轮换、访客保活与代理巡检，并保留尚未到期的运行期冷却
 func (m *Manager) Resume(guestEnabled bool) {
 	m.mu.Lock()
+	m.guestEnabled = guestEnabled
+	m.settings.GuestEnabled = guestEnabled
 	if !m.paused {
 		m.mu.Unlock()
 		return
@@ -209,11 +267,31 @@ func (m *Manager) Resume(guestEnabled bool) {
 		m.mu.Lock()
 		entry := m.accounts[id]
 		pausedNow := m.paused
+		hasWorker := entry != nil && entry.cancel != nil
 		m.mu.Unlock()
-		if !pausedNow && entry != nil && !entry.account.Disabled && entry.cancel == nil && m.ctx.Err() == nil {
+		if !pausedNow && entry != nil && !entry.account.Disabled && !hasWorker && m.ctx.Err() == nil {
 			m.launch(entry.account, nil, nil, func() {})
 		}
 		unlock()
+	}
+	// Restore any remaining unexpired cooldowns (e.g. accounts added directly to pool or disabled)
+	m.mu.Lock()
+	leftover := m.pausedCooldowns
+	m.pausedCooldowns = nil
+	m.mu.Unlock()
+	if len(leftover) > 0 {
+		now := time.Now()
+		var rest []balancer.Cooldown
+		for _, cds := range leftover {
+			for _, cd := range cds {
+				if now.Before(cd.Until) {
+					rest = append(rest, cd)
+				}
+			}
+		}
+		if len(rest) > 0 {
+			m.pool.RestoreCooldowns(rest)
+		}
 	}
 	if guestEnabled && m.ctx.Err() == nil {
 		m.guestMu.Lock()
@@ -302,9 +380,16 @@ func (m *Manager) launchGuest(previous *managed, firstDone func()) {
 			oldClient.CloseIdleConnections()
 		}
 	}
+	m.mu.Lock()
+	if m.paused || !m.guestEnabled || m.ctx.Err() != nil {
+		m.mu.Unlock()
+		client.CloseIdleConnections()
+		m.handover(gemini.GuestID, nil, previous)
+		firstDone()
+		return
+	}
 	ctx, cancel := context.WithCancel(m.ctx)
 	entry := &managed{cancel: cancel, done: make(chan struct{})}
-	m.mu.Lock()
 	m.guest = entry
 	m.mu.Unlock()
 	go func() {
@@ -382,11 +467,13 @@ func (m *Manager) runGuest(ctx context.Context, proxy string, client *gemini.Cli
 	}
 }
 
-// StopGuest 停止并从账号池中移除访客会话
+// StopGuest 停止并从账号池与代理池中移除访客会话
 func (m *Manager) StopGuest() {
 	m.guestMu.Lock()
 	defer m.guestMu.Unlock()
 	m.mu.Lock()
+	m.guestEnabled = false
+	m.settings.GuestEnabled = false
 	entry := m.guest
 	m.guest = nil
 	m.mu.Unlock()
@@ -394,11 +481,19 @@ func (m *Manager) StopGuest() {
 		entry.cancel()
 		<-entry.done
 	}
+	if client := m.pool.Client(gemini.GuestID); client != nil {
+		client.CloseIdleConnections()
+	}
 	m.pool.Remove(gemini.GuestID)
+	m.proxies.Release(gemini.GuestID)
 }
 
 // RelaunchGuest 重新创建并启动访客会话
 func (m *Manager) RelaunchGuest() {
+	m.SetGuestEnabled(true)
+	if m.isPaused() {
+		return
+	}
 	m.relaunchGuest()
 }
 
@@ -472,7 +567,7 @@ func (m *Manager) launch(account auth.LoadedAccount, previous *managed, firstDon
 	}
 	account.Source.Chrome = chromeVersionFor(account.ID)
 	account, entry := m.register(account, previous, firstDoneCh, &firstDone)
-	if account.Disabled {
+	if account.Disabled || m.isPaused() {
 		m.handover(account.ID, nil, previous)
 		firstDone()
 		return
@@ -495,9 +590,16 @@ func (m *Manager) launch(account auth.LoadedAccount, previous *managed, firstDon
 			oldClient.CloseIdleConnections()
 		}
 	}
-	m.start(entry, func(ctx context.Context) {
+	if saved := m.takePausedCooldowns(account.ID); len(saved) > 0 {
+		m.pool.RestoreCooldowns(saved)
+	}
+	if !m.start(entry, func(ctx context.Context) {
 		m.run(ctx, account, client, previous, firstDone)
-	})
+	}) {
+		client.CloseIdleConnections()
+		m.handover(account.ID, nil, previous)
+		firstDone()
+	}
 }
 
 // register 为账号分配代理并在账号池登记（previous 为 nil）或更新它的信息，返回带实际代理的账号与写入管理表的条目
@@ -542,14 +644,21 @@ func (m *Manager) register(account auth.LoadedAccount, previous *managed, firstD
 	return account, entry
 }
 
-// start 在 m.ctx 下启动账号生命周期 run，停止函数与结束信号记入 entry
-func (m *Manager) start(entry *managed, run func(ctx context.Context)) {
+// start 在 m.ctx 下启动账号生命周期 run，停止函数与结束信号记入 entry；服务已暂停或已退出时返回 false
+func (m *Manager) start(entry *managed, run func(ctx context.Context)) bool {
+	m.mu.Lock()
+	if m.paused || m.ctx.Err() != nil {
+		m.mu.Unlock()
+		return false
+	}
 	ctx, cancel := context.WithCancel(m.ctx)
 	entry.cancel, entry.done = cancel, make(chan struct{})
+	m.mu.Unlock()
 	go func() {
 		defer close(entry.done)
 		run(ctx)
 	}()
+	return true
 }
 
 // initSlot 返回出口 proxy 上的账号初始化名额
@@ -826,14 +935,19 @@ func (m *Manager) state(accountID string) string {
 func (m *Manager) stop(accountID string) (*managed, error) {
 	m.mu.Lock()
 	entry := m.accounts[accountID]
+	var cancel context.CancelFunc
+	var done chan struct{}
+	if entry != nil && entry.cancel != nil {
+		cancel, done = entry.cancel, entry.done
+		entry.cancel = nil
+	}
 	m.mu.Unlock()
 	if entry == nil {
 		return nil, fmt.Errorf("账号 %q 不存在", accountID)
 	}
-	if entry.cancel != nil {
-		entry.cancel()
-		<-entry.done
-		entry.cancel = nil
+	if cancel != nil {
+		cancel()
+		<-done
 	}
 	return entry, nil
 }
@@ -986,11 +1100,18 @@ func (m *Manager) SetSettings(settings Settings) {
 	m.mu.Lock()
 	previous := m.settings
 	m.settings = settings
+	m.guestEnabled = settings.GuestEnabled
+	paused := m.paused
 	ids := append([]string(nil), m.order...)
 	m.mu.Unlock()
 	if previous.Proxy != settings.Proxy {
 		m.proxies.SetProxies(config.SplitList(settings.Proxy))
-		m.requestProxyCheck()
+		if !paused {
+			m.requestProxyCheck()
+		}
+	}
+	if paused {
+		return
 	}
 	var wait sync.WaitGroup
 	for _, id := range ids {
@@ -1001,7 +1122,7 @@ func (m *Manager) SetSettings(settings Settings) {
 			m.mu.Lock()
 			entry := m.accounts[id]
 			m.mu.Unlock()
-			if entry == nil || entry.account.Disabled {
+			if entry == nil || entry.account.Disabled || m.isPaused() {
 				return
 			}
 			account := entry.account
@@ -1011,7 +1132,7 @@ func (m *Manager) SetSettings(settings Settings) {
 			}
 		}()
 	}
-	if previous.Proxy != settings.Proxy || previous.Concurrency != settings.Concurrency {
+	if settings.GuestEnabled && (previous.Proxy != settings.Proxy || previous.Concurrency != settings.Concurrency) {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()

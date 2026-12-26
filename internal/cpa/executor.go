@@ -121,6 +121,9 @@ func (p *Plugin) buildInternalHTTPRequest(
 	for k, v := range req.Query {
 		targetQuery[k] = append([]string(nil), v...)
 	}
+	if alt := strings.TrimSpace(req.Alt); alt != "" && targetQuery.Get("alt") == "" {
+		targetQuery.Set("alt", alt)
+	}
 
 	switch format {
 	case "gemini":
@@ -224,6 +227,9 @@ func (p *Plugin) buildInternalHTTPRequest(
 		for _, v := range vals {
 			httpReq.Header.Add(k, v)
 		}
+	}
+	if host := strings.TrimSpace(httpReq.Header.Get("Host")); host != "" {
+		httpReq.Host = host
 	}
 	httpReq.Header.Del("Origin")
 	if httpReq.Header.Get("Content-Type") == "" {
@@ -565,7 +571,8 @@ func (p *Plugin) handleExecutorHTTPRequest(raw []byte) (any, error) {
 	if targetURL == "" {
 		targetURL = "/v1/models"
 	}
-	if !strings.HasPrefix(targetURL, "http://") && !strings.HasPrefix(targetURL, "https://") {
+	lowerURL := strings.ToLower(targetURL)
+	if !strings.HasPrefix(lowerURL, "http://") && !strings.HasPrefix(lowerURL, "https://") {
 		targetURL = "http://gemini-web2api.local/" + strings.TrimLeft(targetURL, "/")
 	}
 
@@ -578,6 +585,9 @@ func (p *Plugin) handleExecutorHTTPRequest(raw []byte) (any, error) {
 		for _, v := range vals {
 			httpReq.Header.Add(k, v)
 		}
+	}
+	if host := strings.TrimSpace(httpReq.Header.Get("Host")); host != "" {
+		httpReq.Host = host
 	}
 	httpReq.Header.Del("Origin")
 

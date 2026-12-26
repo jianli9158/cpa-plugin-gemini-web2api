@@ -138,13 +138,18 @@ func (m *Manager) applyProxyCheckEffects(statuses []proxypool.Status, moved []st
 
 // moveAccounts 并行为账号与访客会话重新分配代理池中的代理，代理有变化的以新代理重新初始化
 func (m *Manager) moveAccounts(ids []string) {
+	if m.isPaused() {
+		return
+	}
 	var wait sync.WaitGroup
 	for _, id := range ids {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
 			if id == gemini.GuestID {
-				m.relaunchGuest()
+				if m.isGuestEnabled() && !m.isPaused() {
+					m.relaunchGuest()
+				}
 				return
 			}
 			m.rebind(id)
@@ -203,8 +208,9 @@ func (m *Manager) rebind(accountID string) {
 	defer m.operate(accountID)()
 	m.mu.Lock()
 	entry := m.accounts[accountID]
+	paused := m.paused
 	m.mu.Unlock()
-	if entry == nil || entry.account.Disabled || !usesGlobalProxy(entry.account) {
+	if paused || entry == nil || entry.account.Disabled || !usesGlobalProxy(entry.account) {
 		return
 	}
 	previous := entry.account.ProxyURL
@@ -225,6 +231,10 @@ func (m *Manager) relaunchGuest() {
 	m.guestMu.Lock()
 	defer m.guestMu.Unlock()
 	m.mu.Lock()
+	if !m.guestEnabled || m.paused {
+		m.mu.Unlock()
+		return
+	}
 	previous := m.guest
 	m.mu.Unlock()
 	_ = m.await(func(firstDone func()) { m.launchGuest(previous, firstDone) })

@@ -153,6 +153,7 @@ func NewPluginRuntime(ctx context.Context, cfg config.Config, runtimeDataDir str
 		SaveHistory:   cfg.SaveHistory,
 		AuthDir:       authDirectory,
 		Concurrency:   cfg.PerAccountConcurrency,
+		GuestEnabled:  guestEnabled,
 	})
 
 	stopping := make(chan struct{})
@@ -209,10 +210,8 @@ func (rt *PluginRuntime) StartBackground(guestEnabled bool) {
 	}
 	logging.SetSourceWidth(ids)
 
+	rt.Accounts.SetGuestEnabled(guestEnabled)
 	rt.Accounts.Start(loaded)
-	if !guestEnabled {
-		rt.Accounts.StopGuest()
-	}
 }
 
 // ApplyConfig updates runtime settings in place when the plugin is reloaded.
@@ -249,6 +248,7 @@ func (rt *PluginRuntime) ApplyConfig(next config.Config, guestEnabled bool) {
 		SaveHistory:   next.SaveHistory,
 		AuthDir:       rt.AuthDir,
 		Concurrency:   next.PerAccountConcurrency,
+		GuestEnabled:  guestEnabled,
 	})
 	if !guestEnabled {
 		rt.Accounts.StopGuest()

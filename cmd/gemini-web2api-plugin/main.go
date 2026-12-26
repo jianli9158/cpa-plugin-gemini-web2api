@@ -34,18 +34,31 @@ extern int cliproxyPluginCall(char*, uint8_t*, size_t, cliproxy_buffer*);
 extern void cliproxyPluginFree(void*, size_t);
 extern void cliproxyPluginShutdown(void);
 
-static int invoke_host_call(const cliproxy_host_api* host, const char* method, const uint8_t* req, size_t req_len, cliproxy_buffer* resp) {
-	if (host == NULL || host->call == NULL) {
-		return -1;
+static cliproxy_host_api g_host_api = {0};
+
+static void store_host_api(const cliproxy_host_api* host) {
+	if (host != NULL) {
+		g_host_api = *host;
+	} else {
+		cliproxy_host_api empty = {0};
+		g_host_api = empty;
 	}
-	return host->call(host->host_ctx, method, req, req_len, resp);
 }
 
-static void invoke_host_free(const cliproxy_host_api* host, void* ptr, size_t len) {
-	if (host == NULL || host->free_buffer == NULL || ptr == NULL) {
+static int invoke_saved_host_call(const char* method, const uint8_t* req, size_t req_len, cliproxy_buffer* resp) {
+	cliproxy_host_api snap = g_host_api;
+	if (snap.call == NULL) {
+		return -1;
+	}
+	return snap.call(snap.host_ctx, method, req, req_len, resp);
+}
+
+static void invoke_saved_host_free(void* ptr, size_t len) {
+	cliproxy_host_api snap = g_host_api;
+	if (snap.free_buffer == NULL || ptr == NULL) {
 		return;
 	}
-	host->free_buffer(ptr, len);
+	snap.free_buffer(ptr, len);
 }
 
 static void fill_plugin_api(cliproxy_plugin_api* out) {
@@ -74,7 +87,8 @@ import (
 )
 
 var (
-	hostAPI    atomic.Pointer[C.cliproxy_host_api]
+	hostMu     sync.RWMutex
+	hostReady  atomic.Bool
 	pluginMu   sync.Mutex
 	pluginInst *cpa.Plugin
 )
@@ -98,9 +112,10 @@ func cliproxyPluginInit(host *C.cliproxy_host_api, out *C.cliproxy_plugin_api) C
 	if host == nil || out == nil || uint32(host.abi_version) != pluginabi.ABIVersion {
 		return -1
 	}
-	copied := new(C.cliproxy_host_api)
-	*copied = *host
-	hostAPI.Store(copied)
+	hostMu.Lock()
+	C.store_host_api(host)
+	hostReady.Store(true)
+	hostMu.Unlock()
 	getPlugin().SetHostCall(callHostABI)
 	C.fill_plugin_api(out)
 	return 0
@@ -178,7 +193,10 @@ func cliproxyPluginShutdown() {
 	if inst != nil {
 		_, _ = inst.HandleMethod(pluginabi.MethodPluginShutdown, nil)
 	}
-	hostAPI.Store(nil)
+	hostMu.Lock()
+	hostReady.Store(false)
+	C.store_host_api(nil)
+	hostMu.Unlock()
 }
 
 func writeResponse(resp *C.cliproxy_buffer, raw []byte) {
@@ -200,8 +218,9 @@ func writeResponse(resp *C.cliproxy_buffer, raw []byte) {
 }
 
 func callHostABI(method string, payload []byte) ([]byte, error) {
-	host := hostAPI.Load()
-	if host == nil {
+	hostMu.RLock()
+	defer hostMu.RUnlock()
+	if !hostReady.Load() {
 		return nil, fmt.Errorf("host API is not initialized")
 	}
 	cMethod := C.CString(method)
@@ -217,17 +236,17 @@ func callHostABI(method string, payload []byte) ([]byte, error) {
 	}
 
 	var response C.cliproxy_buffer
-	rc := C.invoke_host_call(host, cMethod, reqPtr, reqLen, &response)
+	rc := C.invoke_saved_host_call(cMethod, reqPtr, reqLen, &response)
 	if rc != 0 {
 		if response.ptr != nil {
-			C.invoke_host_free(host, response.ptr, response.len)
+			C.invoke_saved_host_free(response.ptr, response.len)
 		}
 		return nil, fmt.Errorf("host call %s returned code %d", method, int(rc))
 	}
 	if response.ptr == nil || response.len == 0 {
 		return json.Marshal(pluginabi.Envelope{OK: true})
 	}
-	defer C.invoke_host_free(host, response.ptr, response.len)
+	defer C.invoke_saved_host_free(response.ptr, response.len)
 	if uint64(response.len) > math.MaxInt32 {
 		return nil, fmt.Errorf("host call %s response exceeds 2GiB ABI limit", method)
 	}

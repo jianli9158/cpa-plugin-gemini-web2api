@@ -1223,6 +1223,52 @@ func TestSecurityAndRoutingBoundaries(t *testing.T) {
 	if rt2 == rt || !strings.HasPrefix(rt2.DataDir, filepath.Clean(tmpDir2)) {
 		t.Fatalf("expected rebuilt runtime for new data_dir %s, got %s (same=%v)", tmpDir2, rt2.DataDir, rt2 == rt)
 	}
+
+	// 5. NonstreamKeepalive must default to false in CPA plugin config to prevent 10s recorder status 200 lock.
+	_, parsedCfg, _, err := cpa.ParsePluginConfig([]byte(`{}`))
+	if err != nil {
+		t.Fatalf("ParsePluginConfig empty failed: %v", err)
+	}
+	if parsedCfg.NonstreamKeepalive {
+		t.Fatalf("expected NonstreamKeepalive=false in CPA plugin config, got true")
+	}
+
+	// 6. Host header, Alt query param, and uppercase HTTPS scheme must propagate cleanly.
+	var gotHost, gotAlt, gotScheme string
+	rt2.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHost = r.Host
+		gotAlt = r.URL.Query().Get("alt")
+		gotScheme = r.URL.Scheme
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+
+	execHostReq, _ := json.Marshal(map[string]any{
+		"model":   "gemini-3.8-flash",
+		"format":  "gemini",
+		"alt":     "sse",
+		"headers": http.Header{"Host": {"proxy.example.org:8317"}},
+		"payload": []byte(`{"contents":[{"parts":[{"text":"hi"}]}]}`),
+	})
+	if _, err := p.HandleMethod(pluginabi.MethodExecutorExecute, execHostReq); err != nil {
+		t.Fatalf("executor.execute host/alt failed: %v", err)
+	}
+	if gotHost != "proxy.example.org:8317" || gotAlt != "sse" {
+		t.Fatalf("expected Host=proxy.example.org:8317 and alt=sse, got host=%q alt=%q", gotHost, gotAlt)
+	}
+
+	httpUpperReq, _ := json.Marshal(pluginapi.ExecutorHTTPRequest{
+		Method:  http.MethodGet,
+		URL:     "HTTPS://api.example.org/v1beta/files",
+		Headers: http.Header{"Host": {"direct.example.org:8317"}},
+	})
+	if _, err := p.HandleMethod(pluginabi.MethodExecutorHTTPRequest, httpUpperReq); err != nil {
+		t.Fatalf("executor.http_request uppercase scheme failed: %v", err)
+	}
+	if gotHost != "direct.example.org:8317" || !strings.EqualFold(gotScheme, "https") {
+		t.Fatalf("expected Host=direct.example.org:8317 and scheme=https, got host=%q scheme=%q", gotHost, gotScheme)
+	}
 }
 
 func TestBuiltDynamicLibraryExists(t *testing.T) {
