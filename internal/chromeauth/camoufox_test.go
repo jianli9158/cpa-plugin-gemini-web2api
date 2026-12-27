@@ -520,7 +520,7 @@ func TestLiveLocalCamoufoxBiDiSmoke(t *testing.T) {
 		t.Fatalf("BuildCamoufoxEnv: %v", err)
 	}
 
-	cmd := exec.Command(camouBin, "--remote-debugging-port=0", "-no-remote", "-headless", "-profile", profileDir)
+	cmd := exec.Command(camouBin, buildCamoufoxLaunchArgs(profileDir, true)...)
 	cmd.Env = env
 	configureIsolatedProcess(cmd)
 
@@ -638,6 +638,104 @@ func TestLiveLocalCamoufoxBiDiSmoke(t *testing.T) {
 	}
 	_ = bidi.sessionEnd(ctx)
 	t.Logf("Live Camoufox BiDi smoke passed: version=%s UA=%q platform=%q threads=%s webdriver=%s", camouVer, gotUA, gotPlatform, gotThreads, gotWebDriver)
+}
+
+func TestBuildCamoufoxLaunchArgsWindowsWaitForBrowser(t *testing.T) {
+	args := buildCamoufoxLaunchArgs("/tmp/prof", false)
+	if runtime.GOOS == "windows" {
+		hasWait := false
+		hasForeground := false
+		for _, a := range args {
+			if a == "-wait-for-browser" {
+				hasWait = true
+			}
+			if a == "-foreground" {
+				hasForeground = true
+			}
+		}
+		if !hasWait || !hasForeground {
+			t.Fatalf("expected Windows GUI launch args to contain -wait-for-browser and -foreground, got %v", args)
+		}
+	}
+	if os.Getenv("TEST_CAMOUFOX_GUI_SMOKE") != "1" {
+		return
+	}
+	camouBin, camouVer := FindLocalCamoufoxBinary("", "")
+	if camouBin == "" {
+		t.Skip("local Camoufox not installed")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	profileDir := t.TempDir()
+	tmpSubDir := filepath.Join(profileDir, "tmp")
+	_ = os.MkdirAll(tmpSubDir, 0o700)
+	ffMajor := parseCamoufoxFirefoxMajor(camouVer)
+	fp := GenerateCamoufoxFingerprint(ffMajor, "en-US", "America/New_York")
+	launchCfg := FilterCamoufoxConfigForBinary(camouBin, fp.Config)
+	prefs, err := buildCamoufoxUserPrefs("", fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeCamoufoxUserJS(profileDir, prefs); err != nil {
+		t.Fatal(err)
+	}
+	env, err := BuildCamoufoxEnv(os.Environ(), launchCfg, tmpSubDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(camouBin, buildCamoufoxLaunchArgs(profileDir, false)...)
+	cmd.Env = env
+	configureIsolatedProcess(cmd)
+	stdout, _ := cmd.StdoutPipe()
+	stderr, _ := cmd.StderrPipe()
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start GUI camoufox: %v", err)
+	}
+	procHandle, _ := attachIsolatedProcess(cmd)
+	waitDone := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(waitDone)
+	}()
+	defer func() {
+		terminateIsolatedProcess(cmd, procHandle)
+		select {
+		case <-waitDone:
+		case <-time.After(3 * time.Second):
+		}
+		releaseIsolatedProcess(procHandle)
+	}()
+	endpoints := make(chan string, 2)
+	var tail camoufoxOutputTail
+	go scanCamoufoxPipe(stdout, endpoints, &tail)
+	go scanCamoufoxPipe(stderr, endpoints, &tail)
+	var ep string
+	select {
+	case ep = <-endpoints:
+	case <-waitDone:
+		t.Fatalf("GUI camoufox exited early: %s", tail.summary())
+	case <-ctx.Done():
+		t.Fatalf("GUI camoufox BiDi timeout: %s", tail.summary())
+	}
+	conn, _, err := websocket.DefaultDialer.DialContext(ctx, normalizeCamoufoxBiDiURL(ep), nil)
+	if err != nil {
+		t.Fatalf("dial GUI BiDi: %v", err)
+	}
+	bidi := newBiDiClient(conn)
+	defer bidi.close()
+	if err := bidi.sessionNew(ctx); err != nil {
+		t.Fatalf("GUI session.new: %v", err)
+	}
+	ctxs, err := bidi.listTopContexts(ctx)
+	if err != nil || len(ctxs) == 0 {
+		t.Fatalf("GUI listTopContexts: %v", err)
+	}
+	wd, err := bidi.evaluateString(ctx, ctxs[0].ID, "String(navigator.webdriver)")
+	if err != nil || wd != "false" {
+		t.Fatalf("GUI navigator.webdriver=%q err=%v", wd, err)
+	}
+	_ = bidi.sessionEnd(ctx)
+	t.Logf("Live GUI Camoufox BiDi smoke passed: endpoint=%s webdriver=%s", ep, wd)
 }
 
 func TestDetectCamoufoxMultiVersionCacheLayout(t *testing.T) {
