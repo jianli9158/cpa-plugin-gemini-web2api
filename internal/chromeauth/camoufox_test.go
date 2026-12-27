@@ -639,3 +639,32 @@ func TestLiveLocalCamoufoxBiDiSmoke(t *testing.T) {
 	_ = bidi.sessionEnd(ctx)
 	t.Logf("Live Camoufox BiDi smoke passed: version=%s UA=%q platform=%q threads=%s webdriver=%s", camouVer, gotUA, gotPlatform, gotThreads, gotWebDriver)
 }
+
+func TestDetectCamoufoxMultiVersionCacheLayout(t *testing.T) {
+	tmp := t.TempDir()
+	cacheDir := filepath.Join(tmp, "Cache")
+	olderDir := filepath.Join(cacheDir, "browsers", "official", "152.0.4-beta.29-aaaa1111")
+	activeDir := filepath.Join(cacheDir, "browsers", "official", "158.0.1-beta.41-2644bd14")
+
+	_ = createMockCamoufoxBundle(t, olderDir, "152.0.4-beta.29", nil)
+	activeBin := createMockCamoufoxBundle(t, activeDir, "158.0.1-beta.41", nil)
+
+	// 1. config.json active_version points to a specific version directory.
+	cfgPath := filepath.Join(cacheDir, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"active_version":"browsers/official/152.0.4-beta.29-aaaa1111"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin, ver := FindLocalCamoufoxBinary(cacheDir, "")
+	if ver != "152.0.4-beta.29" || bin == "" {
+		t.Fatalf("expected active_version 152.0.4-beta.29 from config.json, got bin=%q ver=%q", bin, ver)
+	}
+
+	// 2. Without config.json, globbing browsers/*/* picks the newest version directory first.
+	if err := os.Remove(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+	bin2, ver2 := FindLocalCamoufoxBinary(cacheDir, "")
+	if bin2 != activeBin || ver2 != "158.0.1-beta.41" {
+		t.Fatalf("expected newest globbed version %s (158.0.1-beta.41), got bin=%q ver=%q", activeBin, bin2, ver2)
+	}
+}

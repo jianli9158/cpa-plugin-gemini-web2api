@@ -537,7 +537,18 @@ func (p *Plugin) handleExecutorCountTokens(raw []byte) (any, error) {
 		return nil, err
 	}
 	httpReq.RemoteAddr = "127.0.0.1:0"
-	httpReq.Header.Set("Content-Type", "application/json")
+	for k, vals := range req.Headers {
+		for _, v := range vals {
+			httpReq.Header.Add(k, v)
+		}
+	}
+	if strings.TrimSpace(httpReq.Header.Get("Content-Type")) == "" {
+		httpReq.Header.Set("Content-Type", "application/json")
+	}
+	if host := strings.TrimSpace(httpReq.Header.Get("Host")); host != "" {
+		httpReq.Host = host
+	}
+	httpReq.Header.Del("Origin")
 
 	rec := httptest.NewRecorder()
 	rt.Handler.ServeHTTP(rec, httpReq)

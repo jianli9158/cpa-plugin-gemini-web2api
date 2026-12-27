@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/Mag1cFall/Gemini-Web2API/internal/app"
@@ -800,14 +801,40 @@ func (p *Plugin) SyncAccountIDToHostAuth(callbackID string, accountID string) er
 	return diskErr
 }
 
-func writeAuthDataToDefaultHostDir(authData pluginapi.AuthData) error {
+var initialUserHomeDir = func() string {
+	h, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Clean(strings.TrimSpace(h))
+}()
+
+func resolveDefaultHostAuthDir() (string, error) {
+	if override := strings.TrimSpace(os.Getenv("CLIPROXY_AUTH_DIR")); override != "" {
+		if info, err := os.Stat(override); err != nil || !info.IsDir() {
+			return "", fmt.Errorf("host auth dir %s not found", override)
+		}
+		return override, nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
-		return fmt.Errorf("resolve home dir: %w", err)
+		return "", fmt.Errorf("resolve home dir: %w", err)
 	}
-	authDir := filepath.Join(home, ".cli-proxy-api")
+	cleanHome := filepath.Clean(strings.TrimSpace(home))
+	if testing.Testing() && initialUserHomeDir != "" && strings.EqualFold(cleanHome, initialUserHomeDir) {
+		return "", fmt.Errorf("skipping real user host auth dir during unit tests")
+	}
+	authDir := filepath.Join(cleanHome, ".cli-proxy-api")
 	if info, err := os.Stat(authDir); err != nil || !info.IsDir() {
-		return fmt.Errorf("host auth dir %s not found", authDir)
+		return "", fmt.Errorf("host auth dir %s not found", authDir)
+	}
+	return authDir, nil
+}
+
+func writeAuthDataToDefaultHostDir(authData pluginapi.AuthData) error {
+	authDir, err := resolveDefaultHostAuthDir()
+	if err != nil {
+		return err
 	}
 	target := filepath.Join(authDir, filepath.Base(authData.FileName))
 	return os.WriteFile(target, authData.StorageJSON, 0o600)
@@ -834,11 +861,10 @@ func (p *Plugin) setHostAuthFilesDisabled(rt *app.PluginRuntime, forceDisabled b
 			}
 		}
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(home) == "" {
+	authDir, err := resolveDefaultHostAuthDir()
+	if err != nil {
 		return
 	}
-	authDir := filepath.Join(home, ".cli-proxy-api")
 	entries, err := os.ReadDir(authDir)
 	if err != nil {
 		return
@@ -890,12 +916,12 @@ func (p *Plugin) setHostAuthFilesDisabled(rt *app.PluginRuntime, forceDisabled b
 }
 
 func (p *Plugin) RemoveAccountFromHostAuth(accountID string) {
-	home, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(home) == "" {
+	authDir, err := resolveDefaultHostAuthDir()
+	if err != nil {
 		return
 	}
 	fileName := fmt.Sprintf("gemini-web2api-%s.json", sanitizeFileComponent(strings.ToLower(strings.TrimSpace(accountID))))
-	_ = os.Remove(filepath.Join(home, ".cli-proxy-api", fileName))
+	_ = os.Remove(filepath.Join(authDir, fileName))
 }
 
 func extractAccountIDFromAuth(storageJSON []byte, metadata map[string]any, attributes map[string]string) string {

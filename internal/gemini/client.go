@@ -836,9 +836,7 @@ func (c *Client) stream(ctx context.Context, request GenerateRequest, emit func(
 		*request.researchPlan = decoder.researchConfirm
 	}
 	if err == nil && decoder.background && !request.researchConfirm {
-	if err == nil && decoder.background && !request.researchConfirm {
 		err = c.awaitTurn(ctx, decodeState, nil, model, request.ThinkingLevel, pollProgress, request.researchPlan, guard.Emit)
-	}
 	}
 	if snapshot := decodeState.Snapshot(); streamInterrupted(err) && !temporaryChat && !c.guest && !request.researchConfirm && snapshot.CID != "" && snapshot.RID != next.RID {
 		trace.Stage("生成流中断，读取会话取回回答", "原因", err)

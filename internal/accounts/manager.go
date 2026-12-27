@@ -1076,6 +1076,9 @@ func (m *Manager) TemporaryClient(ctx context.Context, accountID string) (*gemin
 // Verify 重新初始化账号并返回结果
 func (m *Manager) Verify(accountID string) error {
 	defer m.operate(accountID)()
+	if m.isPaused() {
+		return fmt.Errorf("服务已暂停，无法验证账号 %q", accountID)
+	}
 	entry, err := m.stop(accountID)
 	if err != nil {
 		return err
@@ -1089,7 +1092,10 @@ func (m *Manager) Verify(accountID string) error {
 	}
 	for _, account := range m.pool.Status().Accounts {
 		if account.AccountID == accountID && account.State != balancer.StateReady && account.State != balancer.StateCooldown {
-			return errors.New(account.LastError)
+			if strings.TrimSpace(account.LastError) != "" {
+				return errors.New(account.LastError)
+			}
+			return fmt.Errorf("账号 %q 验证未就绪 (状态: %s)", accountID, account.State)
 		}
 	}
 	return nil

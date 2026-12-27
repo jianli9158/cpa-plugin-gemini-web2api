@@ -65,11 +65,11 @@ flowchart LR
 
 ### 方式二：从 GitHub Releases 下载预编译包
 1. 前往 [Releases](https://github.com/jianli9158/cpa-plugin-gemini-web2api/releases) 下载对应平台的压缩包：
-   - macOS Apple Silicon: `gemini-web2api_1.1.1_darwin_arm64.zip`
-   - macOS Intel: `gemini-web2api_1.1.1_darwin_amd64.zip`
-   - Linux x86_64: `gemini-web2api_1.1.1_linux_amd64.zip`
-   - Linux ARM64: `gemini-web2api_1.1.1_linux_arm64.zip`
-   - Windows x86_64: `gemini-web2api_1.1.1_windows_amd64.zip`
+   - macOS Apple Silicon: `gemini-web2api_1.1.2_darwin_arm64.zip`
+   - macOS Intel: `gemini-web2api_1.1.2_darwin_amd64.zip`
+   - Linux x86_64: `gemini-web2api_1.1.2_linux_amd64.zip`
+   - Linux ARM64: `gemini-web2api_1.1.2_linux_arm64.zip`
+   - Windows x86_64: `gemini-web2api_1.1.2_windows_amd64.zip`
 2. 解压出动态库文件（`gemini-web2api.dylib` / `gemini-web2api.so` / `gemini-web2api.dll`），放入 CLIProxyAPI 的插件目录：
    ```text
    plugins/<goos>/<goarch>/gemini-web2api.{dylib,so,dll}
@@ -113,7 +113,7 @@ plugins:
       account_order: ""
       model_accounts: ""
       first_event_hedge: "off"
-      first_event_hedge_models: "gemini-4-carbon"
+      first_event_hedge_models: "gemini-4-carbon,gemini-4-argon,gemini-neon,gemini-helium"
       first_event_timeout: "off"
       max_account_switches: -1
       max_quota_switches: "off"
@@ -141,8 +141,8 @@ plugins:
 | `account_order` | `string` | `""` | `fill-first` 模式下逗号分隔的账号优先级顺序 |
 | `model_accounts` | `string` | `""` | 按模型限定可用账号（如 `gemini-4-carbon:acc1|acc2`） |
 | `first_event_hedge` | `string` | `"off"` | 首事件备用请求方式（`off` / `auto` / 正数秒或时长如 `15s`） |
-| `first_event_hedge_models` | `string` | `"gemini-4-carbon"` | 启用首事件备用请求的模型列表 |
-| `first_event_timeout` | `string` | `"off"` | 单次上游尝试等待首事件的超时时间（`off` 或正数秒） |
+| `first_event_hedge_models` | `string` | `"gemini-4-carbon,gemini-4-argon,gemini-neon,gemini-helium"` | 启用首事件备用请求的模型列表 |
+| `first_event_timeout` | `string` | `"off"` | 单次上游尝试等待首事件的超时时间（`off`、正数秒或时长如 `180s`） |
 | `max_account_switches` | `int` | `-1` | 非配额失败时的单请求最大换号次数（`-1` 尝试全部可用账号） |
 | `max_quota_switches` | `string` | `"off"` | 配额耗尽时的单请求最大换号次数（`off`、`0` 或正整数） |
 | `account_switch_interval` | `string` | `"off"` | 单请求内换号前的最小间隔（`off` 或正数秒） |
@@ -171,7 +171,7 @@ plugins:
    - 插件按以下顺序只读探测本机已安装的 Camoufox（不下载任何二进制）：
      1. 配置项 `camoufox_path` / 环境变量 `GEMINI_CAMOUFOX_PATH`、`CAMOUFOX_PATH`
      2. 插件数据目录与运行目录：`~/.gemini-web2api/runtime/camoufox`、`~/runtime/camoufox`、`~/.aistudio2api/runtime/camoufox`、`~/.cli-proxy-api/runtime/camoufox`
-     3. 各平台标准安装及缓存路径：macOS `/Applications/Camoufox.app`、`~/Library/Caches/camoufox`；Windows `%LOCALAPPDATA%\camoufox\camoufox\Cache\camoufox.exe`；Linux `~/.cache/camoufox/camoufox-bin`、`/opt/camoufox/camoufox-bin` 及 `PATH`
+     3. 各平台标准安装及缓存路径：macOS `/Applications/Camoufox.app`、`~/Library/Caches/camoufox`；Windows `%LOCALAPPDATA%\camoufox\camoufox\Cache`（支持 `config.json` `active_version`、`browsers/*/*` 多版本缓存与直装路径）；Linux `~/.cache/camoufox`、`/opt/camoufox/camoufox-bin` 及 `PATH`
    - **已安装 Camoufox**：启动独立临时 Profile + 每账号独立持久化的 `~/.gemini-web2api/accounts/<id>/camoufox-fingerprint.json`（C++ 级硬件档位、CPU 核数、Canvas/Audio/字体间距随机种子、WebGL、屏幕/窗口几何、语音列表、媒体设备、时区与 WebRTC 防泄漏隔离），通过纯 Go WebDriver BiDi 捕获凭证并自动关闭窗口；后续该账号点击「隔离重登」时自动复用原指纹，删除账号时一并清理。
    - **未安装 Camoufox（或启动异常）**：在 `login_browser: auto` 模式下自动无缝回退到本机 Chrome / Edge / Brave 独立临时目录窗口完成登录；WebUI 控制台亦支持单次下拉切换 `自动 (Camoufox 优先)` / `仅 Camoufox` / `仅本机 Chrome`。
 

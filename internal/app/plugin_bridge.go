@@ -27,7 +27,7 @@ const dataDir = "data"
 
 // Version returns the plugin runtime version.
 func Version() string {
-	return "1.1.1"
+	return "1.1.2"
 }
 
 func authDir(paths []string) string {

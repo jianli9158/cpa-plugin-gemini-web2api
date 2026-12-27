@@ -17,6 +17,25 @@ var turnPollInterval = 30 * time.Second
 // turnMissingPolls 是会话中连续读不到本轮回答时放弃等待的轮询次数
 const turnMissingPolls = 4
 
+// turnPollDelay 返回第 polls 次后台轮询前的等待时长：标准长周期下按 1/10、1/6、1/3、1/2 渐进收敛到 base（30s 下为 3s、5s、10s、15s、30s），加快断流恢复与短任务收尾
+func turnPollDelay(polls int, base time.Duration) time.Duration {
+	if base < time.Second {
+		return base
+	}
+	switch polls {
+	case 1:
+		return base / 10
+	case 2:
+		return base / 6
+	case 3:
+		return base / 3
+	case 4:
+		return base / 2
+	default:
+		return base
+	}
+}
+
 // deepResearch 按官网流程发送研究计划轮，以计划卡片的确认按钮文字发送确认轮，再轮询会话直到报告完成；计划、确认回复与研究进度作为思考输出，完成后的回答与报告作为正文输出；计划轮没有计划卡片时该轮回答即为结果
 func (c *Client) deepResearch(ctx context.Context, request GenerateRequest, model Model, emit func(Event) error) error {
 	if request.Conversation == nil {
@@ -155,15 +174,18 @@ func (c *Client) awaitTurn(ctx context.Context, state *ConversationState, decode
 	if err != nil {
 		return err
 	}
-	ticker := time.NewTicker(turnPollInterval)
-	defer ticker.Stop()
+	timer := time.NewTimer(turnPollDelay(1, turnPollInterval))
+	defer timer.Stop()
 	started := time.Now()
 	missing := 0
 	for polls := 1; ; polls++ {
+		if polls > 1 {
+			timer.Reset(turnPollDelay(polls, turnPollInterval))
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-ticker.C:
+		case <-timer.C:
 		}
 		bootstrap, err := c.bootstrapSnapshot()
 		if err != nil {

@@ -24,7 +24,7 @@ var Defaults = map[string]string{
 	"GEMINI_SAVE_HISTORY": "false", "GEMINI_CONTINUE_SESSION": "false", "TASK_THINKING": "false",
 	"LOG_LEVEL": "info", "LOG_FORMAT": "text", "REQUEST_BODY_LOG": "false", "LOG_FILE": "true", "LOG_MAX_TOTAL_MB": "500",
 	"PER_ACCOUNT_CONCURRENCY": "1", "ROUTING_STRATEGY": "round-robin",
-	"FIRST_EVENT_HEDGE": "off", "FIRST_EVENT_HEDGE_MODELS": "gemini-4-carbon", "FIRST_EVENT_TIMEOUT": "off",
+	"FIRST_EVENT_HEDGE": "off", "FIRST_EVENT_HEDGE_MODELS": "gemini-4-carbon,gemini-4-argon,gemini-neon,gemini-helium", "FIRST_EVENT_TIMEOUT": "off",
 	"NONSTREAM_KEEPALIVE": "true", "FAKE_STREAM": "false",
 	"ACCOUNT_ORDER": "", "MODEL_ACCOUNTS": "", "MAX_ACCOUNT_SWITCHES": "", "MAX_QUOTA_SWITCHES": "off", "ACCOUNT_SWITCH_INTERVAL": "off",
 	"LOCAL_MCP_ENABLED": "false", "LOCAL_MCP_DIR": "", "LOCAL_MCP_MODE": "confirm", "LOCAL_MCP_ALLOW_COMMAND": "false", "LOCAL_MCP_PUBLIC_URL": "", "LOCAL_MCP_LISTEN_ADDR": "",
@@ -180,10 +180,17 @@ func envOrDefault(key string) string {
 	return cmp.Or(strings.TrimSpace(Defaults[key]), "")
 }
 
-// ParseOptionalSeconds 把 off 或正整数秒配置项转为时长，off 或空值为 0
+// ParseOptionalSeconds 把 off、正整数秒或 Go 时长字符串配置项转为时长，off 或空值为 0
 func ParseOptionalSeconds(value string) time.Duration {
-	if seconds, err := strconv.Atoi(strings.TrimSpace(value)); err == nil && seconds > 0 {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" || strings.EqualFold(trimmed, "off") {
+		return 0
+	}
+	if seconds, err := strconv.Atoi(trimmed); err == nil && seconds > 0 {
 		return time.Duration(seconds) * time.Second
+	}
+	if d, err := time.ParseDuration(trimmed); err == nil && d > 0 {
+		return d
 	}
 	return 0
 }

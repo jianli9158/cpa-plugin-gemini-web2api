@@ -46,13 +46,13 @@ func TestPluginLifecycleAndCapabilities(t *testing.T) {
 	if !strings.Contains(string(regJSON), `"Name":"gemini-web2api"`) {
 		t.Fatalf("unexpected registration metadata: %s", string(regJSON))
 	}
-	if !strings.Contains(string(regJSON), `"Version":"1.1.1"`) ||
+	if !strings.Contains(string(regJSON), `"Version":"1.1.2"`) ||
 		!strings.Contains(string(regJSON), `"continue_session"`) ||
 		!strings.Contains(string(regJSON), `"hidden_models"`) ||
 		!strings.Contains(string(regJSON), `"login_browser"`) ||
 		!strings.Contains(string(regJSON), `"camoufox_path"`) ||
 		!strings.Contains(string(regJSON), `"chrome_path"`) {
-		t.Fatalf("expected version 1.1.1 and browser isolation config fields: %s", string(regJSON))
+		t.Fatalf("expected version 1.1.2 and browser isolation config fields: %s", string(regJSON))
 	}
 	if !strings.Contains(string(regJSON), `"executor":true`) || !strings.Contains(string(regJSON), `"auth_provider":true`) {
 		t.Fatalf("missing expected capabilities: %s", string(regJSON))
@@ -1268,6 +1268,40 @@ func TestSecurityAndRoutingBoundaries(t *testing.T) {
 	}
 	if gotHost != "direct.example.org:8317" || !strings.EqualFold(gotScheme, "https") {
 		t.Fatalf("expected Host=direct.example.org:8317 and scheme=https, got host=%q scheme=%q", gotHost, gotScheme)
+	}
+
+	// 7. executor.count_tokens forwards request Headers and syncs Host header.
+	var countTokensHeader string
+	rt2.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHost = r.Host
+		countTokensHeader = r.Header.Get("X-Custom-Trace")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"totalTokens":7}`))
+	})
+	countReq, _ := json.Marshal(pluginapi.ExecutorRequest{
+		Model:   "gemini-3.8-flash",
+		Format:  "gemini",
+		Headers: http.Header{"Host": {"tokens.example.org:8317"}, "X-Custom-Trace": {"trace-123"}},
+	})
+	if _, err := p.HandleMethod(pluginabi.MethodExecutorCountTokens, countReq); err != nil {
+		t.Fatalf("executor.count_tokens header forwarding failed: %v", err)
+	}
+	if gotHost != "tokens.example.org:8317" || countTokensHeader != "trace-123" {
+		t.Fatalf("expected count_tokens Host=tokens.example.org:8317 and X-Custom-Trace=trace-123, got host=%q trace=%q", gotHost, countTokensHeader)
+	}
+
+	// 8. CLIPROXY_AUTH_DIR isolate host auth file writes/deletes away from real ~/.cli-proxy-api.
+	isolatedHostAuth := t.TempDir()
+	t.Setenv("CLIPROXY_AUTH_DIR", isolatedHostAuth)
+	p.SyncAllAccountsToHostDir(rt2)
+	dummyAuthPath := filepath.Join(isolatedHostAuth, "gemini-web2api-temp-user.json")
+	if err := os.WriteFile(dummyAuthPath, []byte(`{"account_id":"temp-user"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p.RemoveAccountFromHostAuth("temp-user")
+	if _, err := os.Stat(dummyAuthPath); !os.IsNotExist(err) {
+		t.Fatalf("expected RemoveAccountFromHostAuth to remove %s, stat err=%v", dummyAuthPath, err)
 	}
 }
 
