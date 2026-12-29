@@ -84,6 +84,9 @@ func (p *Plugin) handleAuthParse(raw []byte) (any, error) {
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, fmt.Errorf("decode auth.parse request: %w", err)
 	}
+	if len(req.Host.OAuthModelAlias) > 0 {
+		p.setHostModelAliases(req.Host.OAuthModelAlias)
+	}
 
 	var payload AuthFilePayload
 	if len(req.RawJSON) > 0 {

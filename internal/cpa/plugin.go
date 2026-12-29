@@ -42,6 +42,8 @@ type Plugin struct {
 	browserCache   *browserCacheEntry
 	catalogCacheMu sync.RWMutex
 	catalogCache   *modelCatalogCache
+	hostAliasesMu  sync.RWMutex
+	hostAliases    map[string][]pluginapi.ModelAlias
 	serviceStopped atomic.Bool
 	lastRegisterNs atomic.Int64
 	rrCursor       atomic.Uint64

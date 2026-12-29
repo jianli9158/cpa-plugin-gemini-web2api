@@ -52,6 +52,7 @@ func (p *Plugin) handleModelStatic(raw []byte) (any, error) {
 	var req pluginapi.StaticModelRequest
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &req)
+		p.setHostModelAliases(req.Host.OAuthModelAlias)
 	}
 	models := p.collectCatalogModelsForAccount("")
 	return pluginapi.ModelResponse{
@@ -64,6 +65,9 @@ func (p *Plugin) handleModelForAuth(raw []byte) (any, error) {
 	var req rpcAuthModelRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, err
+	}
+	if len(req.Host.OAuthModelAlias) > 0 {
+		p.setHostModelAliases(req.Host.OAuthModelAlias)
 	}
 
 	if !isGeminiWebProvider(req.AuthProvider) {
@@ -104,6 +108,67 @@ func (p *Plugin) handleModelForAuth(raw []byte) (any, error) {
 	}, nil
 }
 
+func matchedGeminiWebProvider(providers []string) string {
+	for _, prov := range providers {
+		trimmed := strings.TrimSpace(prov)
+		if isGeminiWebProvider(trimmed) {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func (p *Plugin) setHostModelAliases(hostAliases map[string][]pluginapi.ModelAlias) {
+	p.hostAliasesMu.Lock()
+	if len(hostAliases) == 0 {
+		p.hostAliases = nil
+		p.hostAliasesMu.Unlock()
+		return
+	}
+	cloned := make(map[string][]pluginapi.ModelAlias, len(hostAliases))
+	for k, v := range hostAliases {
+		cloned[strings.ToLower(strings.TrimSpace(k))] = append([]pluginapi.ModelAlias(nil), v...)
+	}
+	p.hostAliases = cloned
+	p.hostAliasesMu.Unlock()
+}
+
+func stripOptionalThinkingSuffix(model string) string {
+	model = strings.TrimSpace(model)
+	if idx := strings.LastIndex(model, "("); idx > 0 && strings.HasSuffix(model, ")") {
+		return strings.TrimSpace(model[:idx])
+	}
+	return model
+}
+
+func (p *Plugin) hasHostModelAlias(requestedModel string) bool {
+	requestedModel = strings.TrimSpace(requestedModel)
+	if requestedModel == "" {
+		return false
+	}
+	baseRequested := stripOptionalThinkingSuffix(requestedModel)
+	p.hostAliasesMu.RLock()
+	defer p.hostAliasesMu.RUnlock()
+	for _, key := range []string{ProviderID, "gemini-web", "geminiweb2api", "geminiweb"} {
+		for _, entry := range p.hostAliases[key] {
+			alias := strings.TrimSpace(entry.Alias)
+			if alias != "" && (strings.EqualFold(alias, requestedModel) || strings.EqualFold(alias, baseRequested)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (p *Plugin) hasExactCatalogModel(modelID string) bool {
+	key := strings.ToLower(strings.TrimSpace(modelID))
+	if key == "" {
+		return false
+	}
+	_, ok := p.cachedPoolCatalog().knownIDs[key]
+	return ok
+}
+
 func (p *Plugin) handleModelRoute(raw []byte) (any, error) {
 	var req rpcModelRouteRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
@@ -112,6 +177,21 @@ func (p *Plugin) handleModelRoute(raw []byte) (any, error) {
 	model := strings.TrimSpace(req.RequestedModel)
 	if model == "" || p.serviceStopped.Load() {
 		return pluginapi.ModelRouteResponse{Handled: false}, nil
+	}
+
+	// CPA v8 rejects TargetKind=self/executor for plugins that also register an
+	// AuthProvider (logging "model router returned unavailable executor plugin").
+	// When the host AuthManager already has gemini-web2api credentials registered,
+	// route via TargetKind=provider so CPA honors TargetModel and dispatches
+	// cleanly through AuthManager + SessionAffinitySelector without warnings.
+	targetKind := pluginapi.ModelRouteTargetSelf
+	target := PluginID
+	if prov := matchedGeminiWebProvider(req.AvailableProviders); prov != "" {
+		if p.hasHostModelAlias(model) {
+			return pluginapi.ModelRouteResponse{Handled: false}, nil
+		}
+		targetKind = pluginapi.ModelRouteTargetProvider
+		target = prov
 	}
 
 	prefix := strings.TrimSpace(p.Config().ModelPrefix)
@@ -128,8 +208,8 @@ func (p *Plugin) handleModelRoute(raw []byte) (any, error) {
 			}
 			return pluginapi.ModelRouteResponse{
 				Handled:     true,
-				TargetKind:  pluginapi.ModelRouteTargetSelf,
-				Target:      PluginID,
+				TargetKind:  targetKind,
+				Target:      target,
 				TargetModel: clean,
 				Reason:      "routed prefixed Gemini Web model to gemini-web2api",
 			}, nil
@@ -147,11 +227,15 @@ func (p *Plugin) handleModelRoute(raw []byte) (any, error) {
 		}
 		clean := gemini.NormalizeModelID(StripModelPrefix(model, prefix))
 		if !hasBuiltinGemini || isExplicitMappedAlias(clean) || isGeminiWebExclusiveModel(clean) {
+			targetModel := model
+			if targetKind == pluginapi.ModelRouteTargetProvider && clean != "" && !strings.EqualFold(clean, model) && !p.hasExactCatalogModel(model) && p.hasExactCatalogModel(clean) {
+				targetModel = clean
+			}
 			return pluginapi.ModelRouteResponse{
 				Handled:     true,
-				TargetKind:  pluginapi.ModelRouteTargetSelf,
-				Target:      PluginID,
-				TargetModel: model,
+				TargetKind:  targetKind,
+				Target:      target,
+				TargetModel: targetModel,
 				Reason:      "routed Gemini Web model to gemini-web2api",
 			}, nil
 		}

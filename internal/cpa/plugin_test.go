@@ -46,13 +46,13 @@ func TestPluginLifecycleAndCapabilities(t *testing.T) {
 	if !strings.Contains(string(regJSON), `"Name":"gemini-web2api"`) {
 		t.Fatalf("unexpected registration metadata: %s", string(regJSON))
 	}
-	if !strings.Contains(string(regJSON), `"Version":"1.1.4"`) ||
+	if !strings.Contains(string(regJSON), `"Version":"1.1.5"`) ||
 		!strings.Contains(string(regJSON), `"continue_session"`) ||
 		!strings.Contains(string(regJSON), `"hidden_models"`) ||
 		!strings.Contains(string(regJSON), `"login_browser"`) ||
 		!strings.Contains(string(regJSON), `"camoufox_path"`) ||
 		!strings.Contains(string(regJSON), `"chrome_path"`) {
-		t.Fatalf("expected version 1.1.4 and browser isolation config fields: %s", string(regJSON))
+		t.Fatalf("expected version 1.1.5 and browser isolation config fields: %s", string(regJSON))
 	}
 	if !strings.Contains(string(regJSON), `"executor":true`) || !strings.Contains(string(regJSON), `"auth_provider":true`) {
 		t.Fatalf("missing expected capabilities: %s", string(regJSON))
@@ -1443,6 +1443,67 @@ func TestV114HardeningFixes(t *testing.T) {
 	}
 	if resp := updRes.(pluginapi.ManagementResponse); resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 when submitting unmatched redacted proxy xxxxx, got %d: %s", resp.StatusCode, string(resp.Body))
+	}
+
+	// 8. CPA v8 model.route uses TargetKind=provider when gemini-web2api auth is in AvailableProviders,
+	//    normalizes google/ prefix to catalog ID on the provider path, and defers host oauth.model-alias entries.
+	provUnprefixedReq, _ := json.Marshal(pluginapi.ModelRouteRequest{
+		RequestedModel:     "gemini-4-carbon",
+		AvailableProviders: []string{"antigravity", "gemini-web2api"},
+	})
+	provUnprefixedRes, err := p.HandleMethod(pluginabi.MethodModelRoute, provUnprefixedReq)
+	if err != nil {
+		t.Fatalf("model.route provider unprefixed failed: %v", err)
+	}
+	if r := provUnprefixedRes.(pluginapi.ModelRouteResponse); !r.Handled || r.TargetKind != pluginapi.ModelRouteTargetProvider || r.Target != cpa.ProviderID || r.TargetModel != "gemini-4-carbon" {
+		t.Fatalf("expected provider route for unprefixed model when gemini-web2api auth exists, got %+v", r)
+	}
+
+	provPrefixedReq, _ := json.Marshal(pluginapi.ModelRouteRequest{
+		RequestedModel:     "gemini-web/gemini-4-carbon",
+		AvailableProviders: []string{"gemini-web2api"},
+	})
+	provPrefixedRes, err := p.HandleMethod(pluginabi.MethodModelRoute, provPrefixedReq)
+	if err != nil {
+		t.Fatalf("model.route provider prefixed failed: %v", err)
+	}
+	if r := provPrefixedRes.(pluginapi.ModelRouteResponse); !r.Handled || r.TargetKind != pluginapi.ModelRouteTargetProvider || r.Target != cpa.ProviderID || r.TargetModel != "gemini-4-carbon" {
+		t.Fatalf("expected provider route with stripped prefix, got %+v", r)
+	}
+
+	provGoogleReq, _ := json.Marshal(pluginapi.ModelRouteRequest{
+		RequestedModel:     "google/gemini-4-carbon",
+		AvailableProviders: []string{"gemini-web2api"},
+	})
+	provGoogleRes, err := p.HandleMethod(pluginabi.MethodModelRoute, provGoogleReq)
+	if err != nil {
+		t.Fatalf("model.route provider google/ failed: %v", err)
+	}
+	if r := provGoogleRes.(pluginapi.ModelRouteResponse); !r.Handled || r.TargetKind != pluginapi.ModelRouteTargetProvider || r.Target != cpa.ProviderID || r.TargetModel != "gemini-4-carbon" {
+		t.Fatalf("expected provider route to normalize google/ prefix to catalog model ID, got %+v", r)
+	}
+
+	// Host oauth.model-alias matching an otherwise routable prefixed model should defer to host routing.
+	staticWithAliasReq, _ := json.Marshal(pluginapi.StaticModelRequest{
+		Host: pluginapi.HostConfigSummary{
+			OAuthModelAlias: map[string][]pluginapi.ModelAlias{
+				cpa.ProviderID: {{Name: "gemini-4-carbon", Alias: "gemini-web/gemini-4-carbon"}},
+			},
+		},
+	})
+	if _, err := p.HandleMethod(pluginabi.MethodModelStatic, staticWithAliasReq); err != nil {
+		t.Fatalf("model.static with host alias failed: %v", err)
+	}
+	hostAliasReq, _ := json.Marshal(pluginapi.ModelRouteRequest{
+		RequestedModel:     "gemini-web/gemini-4-carbon(high)",
+		AvailableProviders: []string{"gemini-web2api"},
+	})
+	hostAliasRes, err := p.HandleMethod(pluginabi.MethodModelRoute, hostAliasReq)
+	if err != nil {
+		t.Fatalf("model.route host alias failed: %v", err)
+	}
+	if r := hostAliasRes.(pluginapi.ModelRouteResponse); r.Handled {
+		t.Fatalf("expected host oauth.model-alias request to defer (Handled=false), got %+v", r)
 	}
 }
 

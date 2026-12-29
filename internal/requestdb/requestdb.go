@@ -680,22 +680,41 @@ func deleteOldBatched(db *sql.DB, table string, column string, cutoff int64) err
 	}
 }
 
+// deleteOldRollupBatched 按复合主键分批删除 WITHOUT ROWID 汇总表（hours/days）中的过期行，避免引用不存在的 rowid 列
+func deleteOldRollupBatched(db *sql.DB, table string, cutoff int64) error {
+	query := `DELETE FROM ` + table + ` WHERE (start, model, account, protocol, api_key, state, status) IN (SELECT start, model, account, protocol, api_key, state, status FROM ` + table + ` WHERE start < ? LIMIT ?)`
+	for {
+		res, err := db.Exec(query, cutoff, pruneBatchSize)
+		if err != nil {
+			return err
+		}
+		affected, _ := res.RowsAffected()
+		if affected < pruneBatchSize {
+			return nil
+		}
+	}
+}
+
 // prune 分批删除超过保留期的数据并交还空闲页：请求记录与汇总从截止时间所在本地日的起点开始保留，使各层数据覆盖同一范围；Responses、视频任务与文件按各自的保留期删除
 func (store *Store) prune() {
+	if err := store.pruneErr(); err != nil {
+		logging.Error(logging.SourceService, "请求账本清理失败", "错误", err)
+	}
+}
+
+func (store *Store) pruneErr() error {
 	now := time.Now()
 	day, _ := localDay(now.Add(-usageRetention).UnixMilli())
 	hour := floorDiv(day, hourMS) * hourMS
 	requestsErr := deleteOldBatched(store.db, "requests", "time", hour)
-	hoursErr := deleteOldBatched(store.db, "hours", "start", hour)
-	daysErr := deleteOldBatched(store.db, "days", "start", day)
+	hoursErr := deleteOldRollupBatched(store.db, "hours", hour)
+	daysErr := deleteOldRollupBatched(store.db, "days", day)
 	logsErr := deleteOldBatched(store.db, "logs", "time", hour)
 	responsesErr := deleteOldBatched(store.db, "stored_responses", "created_at", now.Add(-responseRetention).UnixMilli())
 	videosErr := deleteOldBatched(store.db, "videos", "created_at", now.Add(-GeneratedRetention).UnixMilli())
 	store.purgeFiles(context.Background())
 	reclaimErr := reclaim(context.Background(), store.db)
-	if err := errors.Join(requestsErr, hoursErr, daysErr, logsErr, responsesErr, videosErr, reclaimErr); err != nil {
-		logging.Error(logging.SourceService, "请求账本清理失败", "错误", err)
-	}
+	return errors.Join(requestsErr, hoursErr, daysErr, logsErr, responsesErr, videosErr, reclaimErr)
 }
 
 // alignDays 在本地日汇总的起点与当前服务器时区不一致时，从小时汇总与原始记录重建全部本地日汇总
