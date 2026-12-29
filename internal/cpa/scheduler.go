@@ -68,9 +68,11 @@ func (p *Plugin) handleSchedulerPick(raw []byte) (any, error) {
 	}
 
 	cleanModel := StripModelPrefix(req.Model, p.Config().ModelPrefix)
+	cleanModel = strings.TrimPrefix(cleanModel, "models/")
 	cleanModel = gemini.CanonicalModelID(config.MapModel(cleanModel))
 
 	candidateByAccount := make(map[string]string, len(geminiWebCandidates))
+	candidateIDs := make(map[string]struct{}, len(geminiWebCandidates))
 	var poolFallbackCandidateID string
 	for _, cand := range geminiWebCandidates {
 		if strings.EqualFold(cand.Status, "disabled") || strings.EqualFold(cand.Status, "unavailable") {
@@ -82,85 +84,18 @@ func (p *Plugin) handleSchedulerPick(raw []byte) (any, error) {
 		}
 		if accID != "" {
 			candidateByAccount[accID] = cand.ID
+			candidateIDs[accID] = struct{}{}
 		} else if poolFallbackCandidateID == "" {
 			poolFallbackCandidateID = cand.ID
 		}
 	}
 
-	poolStatus := rt.Pool.Status()
 	now := time.Now()
 	baseCtx := p.baseContext()
-	appCfg := p.AppConfig()
-	routingStrategy := strings.ToLower(strings.TrimSpace(appCfg.RoutingStrategy))
-	concurrency := max(appCfg.PerAccountConcurrency, 1)
-
-	accounts := poolStatus.Accounts
-	start := 0
-	if len(accounts) > 1 && routingStrategy != "fill-first" {
-		start = int((p.rrCursor.Add(1) - 1) % uint64(len(accounts)))
-	}
-
-	var bestAuthID string
-	bestHasSlot := false
-	bestPending := int(^uint(0) >> 1)
-	var earliestCooldown time.Time
-	recordCooldown := func(until time.Time) {
-		if now.Before(until) && (earliestCooldown.IsZero() || until.Before(earliestCooldown)) {
-			earliestCooldown = until
-		}
-	}
-
-	for offset := range len(accounts) {
-		acc := accounts[(start+offset)%len(accounts)]
-		if !acc.Enabled {
-			continue
-		}
-		authID, ok := candidateByAccount[strings.ToLower(strings.TrimSpace(acc.AccountID))]
-		if !ok || authID == "" {
-			continue
-		}
-		if !rt.Pool.AllowsAccountForModel(baseCtx, acc.AccountID, cleanModel) {
-			continue
-		}
-		if cleanModel != "" {
-			if client := rt.Pool.Client(acc.AccountID); client != nil && len(client.Models()) > 0 {
-				if resolved, resolveErr := client.ResolveModel(cleanModel); resolveErr != nil || config.IsModelHidden(resolved.ID, resolved.PredefinedGem) {
-					continue
-				}
-			}
-		}
-		if acc.CooldownUntil != nil && now.Before(*acc.CooldownUntil) {
-			recordCooldown(*acc.CooldownUntil)
-			continue
-		}
-		if acc.State != balancer.StateReady {
-			continue
-		}
-		var modelCooldownUntil time.Time
-		for _, mc := range acc.ModelCooldowns {
-			if (strings.EqualFold(mc.Model, cleanModel) || gemini.CanonicalModelID(mc.Model) == cleanModel) && now.Before(mc.Until) {
-				if mc.Until.After(modelCooldownUntil) {
-					modelCooldownUntil = mc.Until
-				}
-			}
-		}
-		if !modelCooldownUntil.IsZero() {
-			recordCooldown(modelCooldownUntil)
-			continue
-		}
-		hasSlot := acc.Pending < concurrency
-		if routingStrategy == "fill-first" && hasSlot {
-			bestAuthID = authID
-			break
-		}
-		if bestAuthID == "" || (hasSlot && !bestHasSlot) || (hasSlot == bestHasSlot && acc.Pending < bestPending) {
-			bestAuthID = authID
-			bestHasSlot = hasSlot
-			bestPending = acc.Pending
-			if routingStrategy != "fill-first" && hasSlot && acc.Pending == 0 {
-				break
-			}
-		}
+	pickedAccountID, earliestCooldown := rt.Pool.PickCandidate(baseCtx, cleanModel, candidateIDs)
+	bestAuthID := ""
+	if pickedAccountID != "" {
+		bestAuthID = candidateByAccount[strings.ToLower(strings.TrimSpace(pickedAccountID))]
 	}
 
 	if bestAuthID != "" {
@@ -266,7 +201,7 @@ func (p *Plugin) handleQuotaFetch(raw []byte) (any, error) {
 			}
 		}
 	}
-	if matched == nil && len(poolStatus.Accounts) > 0 {
+	if matched == nil && accID == "" && len(poolStatus.Accounts) > 0 {
 		matched = &poolStatus.Accounts[0]
 	}
 
@@ -281,6 +216,10 @@ func (p *Plugin) handleQuotaFetch(raw []byte) (any, error) {
 	remaining := 1.0
 	resetTime := ""
 	desc := "Ready"
+	if matched == nil && accID != "" {
+		remaining = 0.0
+		desc = fmt.Sprintf("Account %s not loaded", accID)
+	}
 	modelsCount := 0.0
 	buckets := make([]pluginapi.QuotaBucket, 0, 2)
 

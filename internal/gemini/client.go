@@ -665,6 +665,7 @@ func (c *Client) stream(ctx context.Context, request GenerateRequest, emit func(
 	modelHeader := buildAccountModelHeader(c.features(), model, bootstrap.Language, chatMode, tier, enterprise, request.ThinkingLevel, c.clientID, bootstrap.BL, c.pageTiming())
 
 	emittedTool := false
+	delegated := false
 	toolCalled := func() bool {
 		return emittedTool || request.LocalToolCalled != nil && request.LocalToolCalled()
 	}
@@ -683,6 +684,7 @@ func (c *Client) stream(ctx context.Context, request GenerateRequest, emit func(
 				retryReq.Files[i].FileID = ""
 			}
 		}
+		delegated = true
 		return true, c.stream(ctx, retryReq, emit, allowRefresh)
 	}
 
@@ -694,6 +696,7 @@ func (c *Client) stream(ctx context.Context, request GenerateRequest, emit func(
 			return retryErr
 		}
 		if allowRefresh && !toolCalled() && renewable(err) && c.refresh != nil {
+			delegated = true
 			return c.restream(ctx, version, request, emit)
 		}
 		var protocolErr *ProtocolError
@@ -715,6 +718,12 @@ func (c *Client) stream(ctx context.Context, request GenerateRequest, emit func(
 	var taskTermsDone chan struct{}
 	if taskTerms {
 		taskTermsDone = make(chan struct{})
+		defer func() {
+			if taskTermsDone != nil {
+				stopWatch()
+				<-taskTermsDone
+			}
+		}()
 	}
 	go func() {
 		if taskTermsDone != nil {
@@ -728,7 +737,7 @@ func (c *Client) stream(ctx context.Context, request GenerateRequest, emit func(
 			c.emitTurnSendTelemetry(bootstrap, model, sendAt)
 		}
 		if err == nil && taskTerms {
-			err = c.acceptTaskTerms(ctx, bootstrap, model, request.ThinkingLevel)
+			err = c.acceptTaskTerms(streamCtx, bootstrap, model, request.ThinkingLevel)
 		}
 		if err != nil {
 			stopPoll(err)
@@ -741,6 +750,9 @@ func (c *Client) stream(ctx context.Context, request GenerateRequest, emit func(
 	decoder := NewFrameDecoder()
 	if request.OnSession != nil {
 		defer func() {
+			if delegated {
+				return
+			}
 			snapshot := decodeState.Snapshot()
 			if decoder.lost.CID != "" {
 				snapshot = decoder.lost
@@ -866,6 +878,7 @@ func (c *Client) stream(ctx context.Context, request GenerateRequest, emit func(
 			}
 		}
 		if allowRefresh && !guard.Emitted() && !toolCalled() && renewable(err) && c.refresh != nil {
+			delegated = true
 			return c.restream(ctx, version, request, emit)
 		}
 		return err
@@ -880,6 +893,7 @@ func (c *Client) stream(ctx context.Context, request GenerateRequest, emit func(
 	}
 	if taskTermsDone != nil {
 		<-taskTermsDone
+		taskTermsDone = nil
 	}
 	c.emitTurnCompleteTelemetry(bootstrap, model)
 	return nil

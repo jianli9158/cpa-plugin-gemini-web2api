@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -92,7 +94,18 @@ func (c *Client) uploadFile(ctx context.Context, bootstrap Bootstrap, file FileD
 
 	startURL := bootstrap.UploadURL
 	if c.authUser > 0 {
-		startURL += fmt.Sprintf("?authuser=%d", c.authUser)
+		if parsed, parseErr := url.Parse(startURL); parseErr == nil {
+			q := parsed.Query()
+			q.Set("authuser", strconv.Itoa(c.authUser))
+			parsed.RawQuery = q.Encode()
+			startURL = parsed.String()
+		} else {
+			sep := "?"
+			if strings.Contains(startURL, "?") {
+				sep = "&"
+			}
+			startURL += fmt.Sprintf("%sauthuser=%d", sep, c.authUser)
+		}
 	}
 	start, err := http.NewRequestWithContext(ctx, http.MethodPost, startURL, strings.NewReader("File name: "+filename))
 	if err != nil {

@@ -26,6 +26,8 @@ type browserCacheEntry struct {
 
 type Plugin struct {
 	mu             sync.RWMutex
+	applyMu        sync.Mutex
+	inflightWG     sync.WaitGroup
 	ctx            context.Context
 	cancel         context.CancelFunc
 	pluginCfg      PluginConfig
@@ -38,6 +40,8 @@ type Plugin struct {
 	chromeLogin    sync.Mutex
 	browserCacheMu sync.Mutex
 	browserCache   *browserCacheEntry
+	catalogCacheMu sync.RWMutex
+	catalogCache   *modelCatalogCache
 	serviceStopped atomic.Bool
 	lastRegisterNs atomic.Int64
 	rrCursor       atomic.Uint64
@@ -101,7 +105,11 @@ func (p *Plugin) invalidateBrowserCache() {
 }
 
 func (p *Plugin) Runtime() (*app.PluginRuntime, error) {
-	if p.serviceStopped.Load() {
+	return p.ensureRuntime(false)
+}
+
+func (p *Plugin) ensureRuntime(allowStopped bool) (*app.PluginRuntime, error) {
+	if !allowStopped && p.serviceStopped.Load() {
 		return nil, pluginabi.NewError("service_stopped", "gemini-web2api service is currently stopped", 503)
 	}
 	p.mu.RLock()
@@ -112,6 +120,9 @@ func (p *Plugin) Runtime() (*app.PluginRuntime, error) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if !allowStopped && p.serviceStopped.Load() {
+		return nil, pluginabi.NewError("service_stopped", "gemini-web2api service is currently stopped", 503)
+	}
 	if p.runtime != nil {
 		return p.runtime, nil
 	}
@@ -122,7 +133,10 @@ func (p *Plugin) Runtime() (*app.PluginRuntime, error) {
 	p.pluginCfg = pcfg
 	p.appCfg = cfg
 	p.dataDir = dataDir
-	rt, err = app.NewPluginRuntime(p.ctx, cfg, dataDir, boolOrDefault(pcfg.AutoStart, true), boolOrDefault(pcfg.GuestEnabled, true))
+	stopped := p.serviceStopped.Load()
+	autoStart := !stopped && boolOrDefault(pcfg.AutoStart, true)
+	guestEnabled := !stopped && boolOrDefault(pcfg.GuestEnabled, true)
+	rt, err = app.NewPluginRuntime(p.ctx, cfg, dataDir, autoStart, guestEnabled)
 	if err != nil {
 		return nil, err
 	}
@@ -455,7 +469,7 @@ func (p *Plugin) handleRegister(raw []byte) (any, error) {
 				"anthropic",
 				"gemini",
 			},
-			RequestLifecyclePlugin: true,
+			RequestLifecyclePlugin: false,
 			CommandLinePlugin:      true,
 			ManagementAPI:          true,
 			QuotaProvider:          true,
@@ -468,11 +482,15 @@ func (p *Plugin) handleReload(raw []byte) (any, error) {
 }
 
 func (p *Plugin) applyConfig(configYAML []byte) error {
+	p.applyMu.Lock()
+	defer p.applyMu.Unlock()
+
 	pcfg, cfg, dataDir, err := ParsePluginConfig(configYAML)
 	if err != nil {
 		return err
 	}
 	p.invalidateBrowserCache()
+	p.invalidateCatalogCache()
 
 	p.mu.Lock()
 	prevRT := p.runtime
@@ -482,6 +500,7 @@ func (p *Plugin) applyConfig(configYAML []byte) error {
 	p.dataDir = dataDir
 	p.lastRegisterNs.Store(time.Now().UnixNano())
 	p.serviceStopped.Store(false)
+	baseCtx := p.ctx
 
 	var oldRT *app.PluginRuntime
 	if dirChanged {
@@ -490,24 +509,27 @@ func (p *Plugin) applyConfig(configYAML []byte) error {
 		prevRT = nil
 	}
 	rt := prevRT
-	created := false
-	if rt == nil {
-		rt, err = app.NewPluginRuntime(p.ctx, cfg, dataDir, boolOrDefault(pcfg.AutoStart, true), boolOrDefault(pcfg.GuestEnabled, true))
-		if err != nil {
-			p.mu.Unlock()
-			if oldRT != nil {
-				_ = oldRT.Close()
-			}
-			return err
-		}
-		p.runtime = rt
-		created = true
-	}
 	p.mu.Unlock()
 
+	// Close the replaced runtime BEFORE creating the new one so oldRT.Close()
+	// does not close the newly opened global rotating log file.
 	if oldRT != nil {
 		_ = oldRT.Close()
 	}
+
+	created := false
+	if rt == nil {
+		newRT, newErr := app.NewPluginRuntime(baseCtx, cfg, dataDir, boolOrDefault(pcfg.AutoStart, true), boolOrDefault(pcfg.GuestEnabled, true))
+		if newErr != nil {
+			return newErr
+		}
+		p.mu.Lock()
+		p.runtime = newRT
+		p.mu.Unlock()
+		rt = newRT
+		created = true
+	}
+
 	if !created && rt != nil {
 		rt.ApplyConfig(cfg, boolOrDefault(pcfg.GuestEnabled, true))
 		if rt.Accounts != nil {
@@ -536,6 +558,9 @@ func (p *Plugin) handleQuiesce() (any, error) {
 }
 
 func (p *Plugin) handleShutdown() (any, error) {
+	p.applyMu.Lock()
+	defer p.applyMu.Unlock()
+
 	p.serviceStopped.Store(true)
 	p.mu.Lock()
 	rt := p.runtime
@@ -544,18 +569,32 @@ func (p *Plugin) handleShutdown() (any, error) {
 	cancel := p.cancel
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 	p.mu.Unlock()
+
+	// Cancel inflight requests first and wait for background stream handlers
+	// to exit before closing the runtime or letting the host clear FFI tables.
+	if cancel != nil {
+		cancel()
+	}
+	inflightDone := make(chan struct{})
+	go func() {
+		p.inflightWG.Wait()
+		close(inflightDone)
+	}()
+	select {
+	case <-inflightDone:
+	case <-time.After(10 * time.Second):
+	}
+
 	p.loginStateMu.Lock()
 	clear(p.loginStates)
 	p.loginStateMu.Unlock()
 	p.invalidateBrowserCache()
+	p.invalidateCatalogCache()
 	if syncAuth {
 		p.setHostAuthFilesDisabled(rt, true)
 	}
 	if rt != nil {
 		_ = rt.Close()
-	}
-	if cancel != nil {
-		cancel()
 	}
 	return struct{}{}, nil
 }

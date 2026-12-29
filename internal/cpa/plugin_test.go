@@ -46,13 +46,13 @@ func TestPluginLifecycleAndCapabilities(t *testing.T) {
 	if !strings.Contains(string(regJSON), `"Name":"gemini-web2api"`) {
 		t.Fatalf("unexpected registration metadata: %s", string(regJSON))
 	}
-	if !strings.Contains(string(regJSON), `"Version":"1.1.3"`) ||
+	if !strings.Contains(string(regJSON), `"Version":"1.1.4"`) ||
 		!strings.Contains(string(regJSON), `"continue_session"`) ||
 		!strings.Contains(string(regJSON), `"hidden_models"`) ||
 		!strings.Contains(string(regJSON), `"login_browser"`) ||
 		!strings.Contains(string(regJSON), `"camoufox_path"`) ||
 		!strings.Contains(string(regJSON), `"chrome_path"`) {
-		t.Fatalf("expected version 1.1.3 and browser isolation config fields: %s", string(regJSON))
+		t.Fatalf("expected version 1.1.4 and browser isolation config fields: %s", string(regJSON))
 	}
 	if !strings.Contains(string(regJSON), `"executor":true`) || !strings.Contains(string(regJSON), `"auth_provider":true`) {
 		t.Fatalf("missing expected capabilities: %s", string(regJSON))
@@ -1302,6 +1302,147 @@ func TestSecurityAndRoutingBoundaries(t *testing.T) {
 	p.RemoveAccountFromHostAuth("temp-user")
 	if _, err := os.Stat(dummyAuthPath); !os.IsNotExist(err) {
 		t.Fatalf("expected RemoveAccountFromHostAuth to remove %s, stat err=%v", dummyAuthPath, err)
+	}
+}
+
+func TestV114HardeningFixes(t *testing.T) {
+	tmpDir := t.TempDir()
+	p := cpa.NewPlugin(nil)
+	defer func() {
+		_, _ = p.HandleMethod(pluginabi.MethodPluginShutdown, nil)
+	}()
+
+	cfgYAML := []byte("data_dir: " + filepath.ToSlash(tmpDir) + "\nauto_start: false\nguest_enabled: false\nmodel_accounts: \"gemini-4-carbon:acc1|acc2,bad-entry-without-colon\"\nmodel_mapping:\n  my-custom-alias: gemini-3.8-flash\n")
+	regReq, _ := json.Marshal(map[string]any{
+		"config_yaml":    cfgYAML,
+		"schema_version": pluginabi.SchemaVersion,
+	})
+	if _, err := p.HandleMethod(pluginabi.MethodPluginRegister, regReq); err != nil {
+		t.Fatalf("plugin.register failed: %v", err)
+	}
+
+	// 1. ParseModelAccounts keeps valid bindings even when an invalid entry is present.
+	if got := p.AppConfig().ModelAccounts["gemini-4-carbon"]; len(got) != 2 || got[0] != "acc1" || got[1] != "acc2" {
+		t.Fatalf("expected valid model_accounts entry to be preserved, got %+v", p.AppConfig().ModelAccounts)
+	}
+
+	// 2. auth.login_poll with unknown/expired state must return error instead of grabbing an existing account.
+	pollReq, _ := json.Marshal(pluginapi.AuthLoginPollRequest{State: "non-existent-state"})
+	pollRes, err := p.HandleMethod(pluginabi.MethodAuthLoginPoll, pollReq)
+	if err != nil {
+		t.Fatalf("auth.login_poll failed: %v", err)
+	}
+	if pollResp := pollRes.(pluginapi.AuthLoginPollResponse); pollResp.Status != "error" {
+		t.Fatalf("expected error status for unknown login state, got %+v", pollResp)
+	}
+
+	// 3. quota.fetch for an unknown account ID must not silently report another account's quota.
+	qReq, _ := json.Marshal(pluginapi.QuotaFetchRequest{
+		Provider:   "gemini-web2api",
+		Attributes: map[string]string{"account_id": "missing@example.com"},
+	})
+	qRes, err := p.HandleMethod(pluginabi.MethodQuotaFetch, qReq)
+	if err != nil {
+		t.Fatalf("quota.fetch failed: %v", err)
+	}
+	qResp := qRes.(pluginapi.QuotaFetchResponse)
+	if len(qResp.Groups) == 0 || len(qResp.Groups[0].Buckets) == 0 || !strings.Contains(qResp.Groups[0].Buckets[0].Description, "missing@example.com") {
+		t.Fatalf("expected unknown account quota description, got %+v", qResp)
+	}
+
+	// 4. Management status when service is stopped must not toggle serviceStopped back to false.
+	if _, err := p.HandleMethod(pluginabi.MethodPluginQuiesce, nil); err != nil {
+		t.Fatalf("plugin.quiesce failed: %v", err)
+	}
+	mgmtReq, _ := json.Marshal(pluginapi.ManagementRequest{
+		Method: http.MethodGet,
+		Path:   "/v0/management/gemini-web2api/status",
+	})
+	mgmtRes, err := p.HandleMethod(pluginabi.MethodManagementHandle, mgmtReq)
+	if err != nil {
+		t.Fatalf("management status while stopped failed: %v", err)
+	}
+	if body := string(mgmtRes.(pluginapi.ManagementResponse).Body); !strings.Contains(body, `"STOPPED"`) {
+		t.Fatalf("expected STOPPED state while quiesced, got: %s", body)
+	}
+	if _, err := p.Runtime(); err == nil {
+		t.Fatal("expected Runtime() to still reject requests while stopped after management status call")
+	}
+
+	// 5. Re-register with a ready fake account to test routing with builtin providers present.
+	if _, err := p.HandleMethod(pluginabi.MethodPluginRegister, regReq); err != nil {
+		t.Fatalf("re-register failed: %v", err)
+	}
+	rt, err := p.Runtime()
+	if err != nil {
+		t.Fatalf("Runtime() failed: %v", err)
+	}
+	cli, err := gemini.NewClient(gemini.AccountSource{ID: "ready@example.com"}, "", false)
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	rt.Pool.Add(cli, "ready@example.com")
+
+	// Exclusive Gemini Web model should route even when aistudio2api/gemini providers are present.
+	exclReq, _ := json.Marshal(pluginapi.ModelRouteRequest{
+		RequestedModel:     "gemini-4-carbon",
+		AvailableProviders: []string{"gemini", "aistudio2api", "vertex"},
+	})
+	exclRes, err := p.HandleMethod(pluginabi.MethodModelRoute, exclReq)
+	if err != nil {
+		t.Fatalf("model.route exclusive failed: %v", err)
+	}
+	if r := exclRes.(pluginapi.ModelRouteResponse); !r.Handled || r.TargetModel != "gemini-4-carbon" {
+		t.Fatalf("expected gemini-4-carbon to route to plugin even with builtin gemini present, got %+v", r)
+	}
+
+	// Custom model_mapping alias should also route even with builtin providers present.
+	aliasReq, _ := json.Marshal(pluginapi.ModelRouteRequest{
+		RequestedModel:     "my-custom-alias",
+		AvailableProviders: []string{"aistudio2api"},
+	})
+	aliasRes, err := p.HandleMethod(pluginabi.MethodModelRoute, aliasReq)
+	if err != nil {
+		t.Fatalf("model.route alias failed: %v", err)
+	}
+	if r := aliasRes.(pluginapi.ModelRouteResponse); !r.Handled || r.TargetModel != "my-custom-alias" {
+		t.Fatalf("expected mapped alias to route to plugin, got %+v", r)
+	}
+
+	// 6. auth.parse during startup window respects local storage-state.json Metadata.Disabled=true.
+	disabledDir := filepath.Join(rt.AuthDir, "disabled@example.com")
+	if err := os.MkdirAll(disabledDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	disabledState := `{"cookies":[{"name":"SAPISID","value":"v1","domain":".google.com","path":"/"}],"geminiWeb2api":{"id":"disabled@example.com","disabled":true}}`
+	if err := os.WriteFile(filepath.Join(disabledDir, "storage-state.json"), []byte(disabledState), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	parseReq, _ := json.Marshal(pluginapi.AuthParseRequest{
+		Provider: "gemini-web2api",
+		FileName: "gemini-web2api-disabled@example.com.json",
+		RawJSON:  []byte(`{"type":"gemini-web2api","account_id":"disabled@example.com","disabled":true}`),
+	})
+	parseRes, err := p.HandleMethod(pluginabi.MethodAuthParse, parseReq)
+	if err != nil {
+		t.Fatalf("auth.parse failed: %v", err)
+	}
+	if parsed := parseRes.(pluginapi.AuthParseResponse); !parsed.Handled || !parsed.Auth.Disabled {
+		t.Fatalf("expected locally disabled account to stay disabled during startup window, got %+v", parsed)
+	}
+
+	// 7. accounts/update rejects raw redacted :xxxxx@ proxy strings instead of writing them.
+	updReq, _ := json.Marshal(pluginapi.ManagementRequest{
+		Method: http.MethodPost,
+		Path:   "/v0/management/gemini-web2api/accounts/update",
+		Body:   []byte(`{"account_id":"ready@example.com","proxy":"http://user:xxxxx@127.0.0.1:7890"}`),
+	})
+	updRes, err := p.HandleMethod(pluginabi.MethodManagementHandle, updReq)
+	if err != nil {
+		t.Fatalf("accounts/update failed: %v", err)
+	}
+	if resp := updRes.(pluginapi.ManagementResponse); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 when submitting unmatched redacted proxy xxxxx, got %d: %s", resp.StatusCode, string(resp.Body))
 	}
 }
 

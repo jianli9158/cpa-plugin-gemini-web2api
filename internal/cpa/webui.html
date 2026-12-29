@@ -1074,7 +1074,7 @@ function renderAccounts(accounts, cooldowns) {
       '<td>' + detailHtml + '</td>' +
       '<td><div style="display:flex; gap:6px; flex-wrap:nowrap; align-items:center;">' +
         clearCooldownBtn +
-        '<button class="sm" onclick="reloginAccount(\'' + escapeJs(acc.id) + '\', \'' + escapeJs(acc.proxy || '') + '\')">隔离重登</button>' +
+        '<button class="sm" onclick="reloginAccount(\'' + escapeJs(acc.id) + '\', \'\')">隔离重登</button>' +
         '<button class="secondary sm" onclick="refreshAccount(\'' + escapeJs(acc.id) + '\')">重新验证</button>' +
         '<button class="secondary sm" onclick="toggleAccount(\'' + escapeJs(acc.id) + '\', ' + (!acc.enabled) + ')">' + (acc.enabled ? '禁用' : '启用') + '</button>' +
         '<button class="danger sm" onclick="deleteAccount(\'' + escapeJs(acc.id) + '\')">删除</button>' +
@@ -1152,6 +1152,10 @@ async function saveAccountProxy(accountId, overrideProxy) {
   } else {
     const input = document.getElementById('proxyInput_' + accountId);
     proxy = input ? input.value.trim() : '';
+    if (proxy && proxy === editingProxyDraft && proxy.includes(':xxxxx@')) {
+      cancelEditProxy();
+      return;
+    }
   }
   try {
     showToast('正在更新账户 ' + accountId + ' 的代理配置...', false);

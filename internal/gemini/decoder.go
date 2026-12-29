@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/url"
-	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -40,6 +39,7 @@ type FrameDecoder struct {
 	// lost 是续接失效时上游新分配的会话
 	lost        ConversationSnapshot
 	metadata    EventMetadataData
+	protocolErr *ProtocolError
 	sawComplete bool
 	sawError    bool
 	sawEnd      bool
@@ -82,6 +82,7 @@ func NewFrameDecoder() *FrameDecoder {
 // begin 为新一轮回答重置解码状态
 func (d *FrameDecoder) begin(state *ConversationState) {
 	d.reset()
+	d.protocolErr = nil
 	d.lastSession = state.Snapshot()
 	d.continuedCID = d.lastSession.CID
 }
@@ -131,6 +132,9 @@ func (d *FrameDecoder) Decode(records func(yield func(streamRecord) error) error
 	}
 	if err != nil {
 		return err
+	}
+	if protocolErr == nil && d.protocolErr != nil {
+		protocolErr = d.protocolErr
 	}
 	if protocolErr != nil {
 		return protocolErr
@@ -287,6 +291,7 @@ func (d *FrameDecoder) decodePayload(payload []any, state *ConversationState, em
 		}
 		if cardErr := parseCustomMCPConfirmCard(candidate); cardErr != nil {
 			d.sawError = true
+			d.protocolErr = cardErr
 			return emit(Event{Kind: EventError, Err: cardErr, FinishReason: FinishError})
 		}
 		rcid, _ := stringAt(candidate, 0)
@@ -548,9 +553,13 @@ func visibleContent(candidate []any, raw string) (string, []codeSnapshot, []Cita
 	prepared := stripOfficialMarkers(markCitations(restoreAutolinks(expandDocuments(candidate, stripChameleon(raw))), tables))
 	text, codes := parseStructuredContent(prepared)
 	text = trimTranscriptEnd(text)
-	for index, code := range codes {
-		prefix, _ := takeCitations(string([]rune(text)[:code.Offset]), tables)
-		codes[index].Offset = utf8.RuneCountInString(prefix)
+	if len(codes) > 0 {
+		runes := []rune(text)
+		for index, code := range codes {
+			offset := min(max(code.Offset, 0), len(runes))
+			prefix, _ := takeCitations(string(runes[:offset]), tables)
+			codes[index].Offset = utf8.RuneCountInString(prefix)
+		}
 	}
 	text, citations := takeCitations(text, tables)
 	return text, codes, citations
@@ -574,7 +583,7 @@ func (d *FrameDecoder) decodeCitations(candidate []any, candidateIndex int, emit
 		citation.ID = len(next) + 1
 		next = append(next, citation)
 	}
-	if reflect.DeepEqual(next, d.citations[candidateIndex]) {
+	if slices.Equal(next, d.citations[candidateIndex]) {
 		return nil
 	}
 	d.citations[candidateIndex] = append([]Citation(nil), next...)
@@ -1563,6 +1572,12 @@ func closesFence(line string, fence string) bool {
 
 // InFencedCode 判断字节位置是否在 Markdown 围栏代码块内，未闭合的围栏延伸到正文末尾
 func InFencedCode(text string, position int) bool {
+	if position < 0 {
+		return false
+	}
+	if position > len(text) {
+		position = len(text)
+	}
 	fence := ""
 	for start := 0; start <= position; {
 		end := strings.IndexByte(text[start:], '\n')

@@ -161,7 +161,7 @@ func toolResultContent(ctx context.Context, raw json.RawMessage, client *gemini.
 	return string(raw), nil, nil
 }
 
-var markdownImagePattern = regexp.MustCompile(`!\[[^\r\n]*\]\((data:image/[A-Za-z0-9.+-]+(?:;[A-Za-z0-9=._-]+)*;base64,[A-Za-z0-9+/_=-]+)\)`)
+var markdownImagePattern = regexp.MustCompile(`!\[[^\r\n\]]*\]\((data:image/[A-Za-z0-9.+-]+(?:;[A-Za-z0-9=._-]+)*;base64,[A-Za-z0-9+/_=-]+)\)`)
 
 func decodeMarkdownImages(ctx context.Context, text string, client *gemini.Client) (string, []gemini.FileData, error) {
 	matches := markdownImagePattern.FindAllStringSubmatchIndex(text, -1)

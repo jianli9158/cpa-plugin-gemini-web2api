@@ -210,8 +210,10 @@ func (p *streamProjection) keepSentText(output *CandidateOutput) {
 	if !p.textRewritten {
 		return
 	}
+	sent := p.sentText.String()
 	text := []rune(output.Text)
-	output.Text = p.sentText.String() + string(text[min(p.textRunes, len(text)):])
+	output.Text = sent + string(text[min(p.textRunes, len(text)):])
+	p.textRunes = utf8.RuneCountInString(sent)
 }
 
 // send 发出一段增量并记录已发出的内容
@@ -267,11 +269,10 @@ func alignedLength(sent, snapshot []rune) (position int, aligned bool) {
 	}
 	text, expected := string(snapshot), len(string(sent))
 	distance := func(end int) int { return max(end-expected, expected-end) }
-	for size := min(len(sent), alignWindow); size >= alignMinimum; size-- {
-		tail := string(sent[len(sent)-size:])
+	searchIn := func(start, limit int, tail string) int {
 		best := -1
-		for offset := 0; ; {
-			index := strings.Index(text[offset:], tail)
+		for offset := start; offset < limit; {
+			index := strings.Index(text[offset:limit], tail)
 			if index < 0 {
 				break
 			}
@@ -279,6 +280,17 @@ func alignedLength(sent, snapshot []rune) (position int, aligned bool) {
 				best = end
 			}
 			offset += index + 1
+		}
+		return best
+	}
+	const localRadius = 4096
+	winStart := max(0, expected-localRadius)
+	winEnd := min(len(text), expected+localRadius)
+	for size := min(len(sent), alignWindow); size >= alignMinimum; size-- {
+		tail := string(sent[len(sent)-size:])
+		best := searchIn(winStart, winEnd, tail)
+		if best < 0 && (winStart > 0 || winEnd < len(text)) {
+			best = searchIn(0, len(text), tail)
 		}
 		if best >= 0 {
 			return utf8.RuneCountInString(text[:best]), true
@@ -418,7 +430,7 @@ func runGenerationAttempts(
 		sessionKey = ""
 	}
 	releaseSession := func() {}
-	if policy == sessionCreate && sessionKey != "" {
+	if sessionKey != "" {
 		var err error
 		releaseSession, err = conversations.acquire(ctx, sessionKey)
 		if err != nil {
@@ -550,9 +562,9 @@ func runGenerationAttempts(
 			}
 		}
 		attemptSessionKey, attemptNewSession := sessionKey, newSession
-		var attemptLocalCalled atomic.Bool
+		var primaryLocalCalled, hedgeLocalCalled atomic.Bool
 		run := func(ctx context.Context, client *gemini.Client, accountID string, emit func(gemini.Event) error) (generationResult, error) {
-			return runGenerationWithClient(ctx, pool, client, accountID, attemptSessionKey, attemptNewSession, requestedModel, responseID, media, thinkingLevel, bridge, prepare, &attemptLocalCalled, emit)
+			return runGenerationWithClient(ctx, pool, client, accountID, attemptSessionKey, attemptNewSession, requestedModel, responseID, media, thinkingLevel, bridge, prepare, &primaryLocalCalled, emit)
 		}
 		var target *hedgeTarget
 		if !localExclusive {
@@ -562,11 +574,11 @@ func runGenerationAttempts(
 					hedgeSessionKey = sessionKey
 				}
 				target = &hedgeTarget{delay: delay, excluded: excludedAccountIDs, run: func(ctx context.Context, client *gemini.Client, accountID string, emit func(gemini.Event) error) (generationResult, error) {
-					return runGenerationWithClient(ctx, pool, client, accountID, hedgeSessionKey, true, requestedModel, responseID, media, thinkingLevel, bridge, prepare, &attemptLocalCalled, emit)
+					return runGenerationWithClient(ctx, pool, client, accountID, hedgeSessionKey, true, requestedModel, responseID, media, thinkingLevel, bridge, prepare, &hedgeLocalCalled, emit)
 				}}
 			}
 		}
-		result, winnerID, err := raceFirstEvent(ctx, pool, requestedModel, client, accountID, releaseRequest, !localExclusive, run, onEvent, target)
+		result, winnerID, winnerWasHedge, err := raceFirstEvent(ctx, pool, requestedModel, client, accountID, releaseRequest, !localExclusive, run, onEvent, target)
 		accountID = winnerID
 		if err == nil {
 			result.Model = cmp.Or(result.Model, requestedModel)
@@ -586,7 +598,11 @@ func runGenerationAttempts(
 		if ctx.Err() != nil {
 			return generationResult{}, accountID, err
 		}
-		if attemptLocalCalled.Load() {
+		winnerLocalCalled := primaryLocalCalled.Load()
+		if winnerWasHedge {
+			winnerLocalCalled = hedgeLocalCalled.Load()
+		}
+		if winnerLocalCalled {
 			status := upstreamStatus(err)
 			if status < 400 {
 				status = http.StatusBadGateway
@@ -994,7 +1010,7 @@ func runGenerationWithClient(
 			}
 		}
 	}
-	if err != nil && len(bridge.Definitions) > 0 && ctx.Err() == nil && callsComplete(accumulator.Primary().Text) {
+	if err != nil && len(bridge.Definitions) > 0 && ctx.Err() == nil && !errors.As(err, new(adapterEmitError)) && callsComplete(accumulator.Primary().Text) {
 		if _, calls, parseErr := bridge.Parse(accumulator.Primary().Text); parseErr == nil && len(calls) > 0 {
 			trace.AttemptFailed(accountID, upstreamStatus(err), err)
 			trace.Progress("WARN", accountID, "回答写完函数调用后上游出错，按已收到的调用正常结束", "原因", err.Error())

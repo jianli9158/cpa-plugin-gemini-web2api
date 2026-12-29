@@ -244,6 +244,9 @@ func (p *Plugin) handleExecutorExecute(raw []byte) (any, error) {
 		return nil, fmt.Errorf("decode executor.execute request: %w", err)
 	}
 
+	p.inflightWG.Add(1)
+	defer p.inflightWG.Done()
+
 	execCtx, cancelExec := context.WithCancel(p.baseContext())
 	defer cancelExec()
 	reqCtx, rt, err := p.prepareExecutionContext(execCtx, req.StorageJSON, req.AuthMetadata, req.AuthAttributes)
@@ -310,7 +313,9 @@ func (p *Plugin) handleExecutorExecuteStream(raw []byte) (any, error) {
 
 	sw := newLiveStreamResponseWriter(p, baseCtx, streamCtx, req.StreamID, cancelStream)
 	defer close(sw.rpcReturned)
+	p.inflightWG.Add(1)
 	go func() {
+		defer p.inflightWG.Done()
 		var panicErr *pluginabi.Error
 		defer func() {
 			if r := recover(); r != nil {

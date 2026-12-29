@@ -5,11 +5,32 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
+
 	"github.com/Mag1cFall/Gemini-Web2API/internal/adapter"
+	"github.com/Mag1cFall/Gemini-Web2API/internal/app"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/config"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/gemini"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/pluginapi"
 )
+
+type modelCatalogCache struct {
+	rt          *app.PluginRuntime
+	poolVer     uint64
+	prefix      string
+	models      []pluginapi.ModelInfo
+	knownIDs    map[string]struct{}
+	knownCanon  map[string]struct{}
+	expiresAt   time.Time
+}
+
+const modelCatalogCacheTTL = 5 * time.Second
+
+func (p *Plugin) invalidateCatalogCache() {
+	p.catalogCacheMu.Lock()
+	p.catalogCache = nil
+	p.catalogCacheMu.Unlock()
+}
 
 type rpcAuthModelRequest struct {
 	pluginapi.AuthModelRequest
@@ -124,7 +145,8 @@ func (p *Plugin) handleModelRoute(raw []byte) (any, error) {
 				break
 			}
 		}
-		if !hasBuiltinGemini {
+		clean := gemini.NormalizeModelID(StripModelPrefix(model, prefix))
+		if !hasBuiltinGemini || isExplicitMappedAlias(clean) || isGeminiWebExclusiveModel(clean) {
 			return pluginapi.ModelRouteResponse{
 				Handled:     true,
 				TargetKind:  pluginapi.ModelRouteTargetSelf,
@@ -149,20 +171,85 @@ func (p *Plugin) hasReadyAccount() bool {
 	return rt.Pool.Status().Ready()
 }
 
+func isExplicitMappedAlias(normalizedModel string) bool {
+	if normalizedModel == "" {
+		return false
+	}
+	mapped := config.MapModel(normalizedModel)
+	return mapped != "" && !strings.EqualFold(mapped, normalizedModel)
+}
+
+func isGeminiWebExclusiveModel(normalizedModel string) bool {
+	lower := strings.ToLower(strings.TrimSpace(normalizedModel))
+	if lower == "" {
+		return false
+	}
+	return strings.HasPrefix(lower, "gemini-4-") ||
+		strings.HasPrefix(lower, "gemini-deep-research") ||
+		strings.HasPrefix(lower, "deep-research") ||
+		strings.HasPrefix(lower, "nano-banana") ||
+		strings.HasSuffix(lower, "-task") ||
+		strings.HasSuffix(lower, "-local")
+}
+
+func (p *Plugin) cachedPoolCatalog() *modelCatalogCache {
+	rt, err := p.Runtime()
+	var poolVer uint64
+	if err == nil && rt != nil && rt.Pool != nil {
+		poolVer = rt.Pool.CatalogVersion()
+	}
+	prefix := p.Config().ModelPrefix
+	now := time.Now()
+
+	p.catalogCacheMu.RLock()
+	cached := p.catalogCache
+	p.catalogCacheMu.RUnlock()
+	if cached != nil && cached.rt == rt && cached.poolVer == poolVer && cached.prefix == prefix && now.Before(cached.expiresAt) {
+		return cached
+	}
+
+	models := p.buildCatalogModelsForAccount("")
+	knownIDs := make(map[string]struct{}, len(models))
+	knownCanon := make(map[string]struct{}, len(models))
+	for _, m := range models {
+		id := strings.ToLower(gemini.NormalizeModelID(m.ID))
+		if id == "" {
+			continue
+		}
+		knownIDs[id] = struct{}{}
+		knownCanon[strings.ToLower(gemini.CanonicalModelID(id))] = struct{}{}
+	}
+	next := &modelCatalogCache{
+		rt:         rt,
+		poolVer:    poolVer,
+		prefix:     prefix,
+		models:     models,
+		knownIDs:   knownIDs,
+		knownCanon: knownCanon,
+		expiresAt:  now.Add(modelCatalogCacheTTL),
+	}
+	p.catalogCacheMu.Lock()
+	p.catalogCache = next
+	p.catalogCacheMu.Unlock()
+	return next
+}
+
 func (p *Plugin) isKnownModel(modelID string) bool {
 	clean := StripModelPrefix(modelID, p.Config().ModelPrefix)
-	clean = gemini.NormalizeModelID(clean)
+	clean = strings.ToLower(gemini.NormalizeModelID(clean))
 	if clean == "" {
 		return false
 	}
-	mapped := gemini.CanonicalModelID(config.MapModel(clean))
-	for _, m := range p.collectCatalogModelsForAccount("") {
-		id := gemini.NormalizeModelID(m.ID)
-		if strings.EqualFold(id, clean) || strings.EqualFold(id, mapped) || gemini.CanonicalModelID(id) == mapped {
-			return true
-		}
+	mapped := strings.ToLower(gemini.CanonicalModelID(config.MapModel(clean)))
+	cached := p.cachedPoolCatalog()
+	if _, ok := cached.knownIDs[clean]; ok {
+		return true
 	}
-	return false
+	if _, ok := cached.knownIDs[mapped]; ok {
+		return true
+	}
+	_, ok := cached.knownCanon[mapped]
+	return ok
 }
 
 func StripModelPrefix(model string, configuredPrefix string) string {
@@ -177,6 +264,13 @@ func StripModelPrefix(model string, configuredPrefix string) string {
 }
 
 func (p *Plugin) collectCatalogModelsForAccount(accountID string) []pluginapi.ModelInfo {
+	if strings.TrimSpace(accountID) == "" {
+		return slices.Clone(p.cachedPoolCatalog().models)
+	}
+	return p.buildCatalogModelsForAccount(accountID)
+}
+
+func (p *Plugin) buildCatalogModelsForAccount(accountID string) []pluginapi.ModelInfo {
 	var rawModels []adapter.CatalogModel
 	if rt, err := p.Runtime(); err == nil {
 		if accountID != "" && accountID != gemini.GuestID {

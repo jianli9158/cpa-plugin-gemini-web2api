@@ -148,12 +148,12 @@ func (c *Client) awaitTurn(ctx context.Context, state *ConversationState, decode
 		restore, alreadyReleased = ctrl()
 		hasCtrl = true
 	}
-	if alreadyReleased {
-		defer restore()
-	} else {
-		c.releaseRequest()
-		defer func() {
-			if hasCtrl {
+	if hasCtrl {
+		if alreadyReleased {
+			defer restore()
+		} else {
+			c.releaseRequest()
+			defer func() {
 				if ctx.Err() != nil {
 					return
 				}
@@ -163,11 +163,8 @@ func (c *Client) awaitTurn(ctx context.Context, state *ConversationState, decode
 					return
 				}
 				restore()
-				return
-			}
-			c.busy.Add(1)
-			_ = c.requestSlot.Acquire(context.Background(), 1)
-		}()
+			}()
+		}
 	}
 	session := state.Snapshot()
 	request, err := json.Marshal([]any{session.CID, 10, nil, 1, []any{0}, []any{4, 12}, nil, 1})
@@ -176,8 +173,10 @@ func (c *Client) awaitTurn(ctx context.Context, state *ConversationState, decode
 	}
 	timer := time.NewTimer(turnPollDelay(1, turnPollInterval))
 	defer timer.Stop()
+	const maxTurnTransportErrors = 12
 	started := time.Now()
 	missing := 0
+	transportErrors := 0
 	for polls := 1; ; polls++ {
 		if polls > 1 {
 			timer.Reset(turnPollDelay(polls, turnPollInterval))
@@ -196,12 +195,17 @@ func (c *Client) awaitTurn(ctx context.Context, state *ConversationState, decode
 			language: bootstrap.Language, extension: "[0]", mode: model.Mode, variant: model.Variant, level: level,
 		})
 		if err != nil && errors.Is(err, ErrTransport) && ctx.Err() == nil {
+			transportErrors++
+			if transportErrors >= maxTurnTransportErrors {
+				return err
+			}
 			trace.Stage("后台生成轮询网络错误，下次重试", "次数", polls, "原因", err)
 			continue
 		}
 		if err != nil {
 			return err
 		}
+		transportErrors = 0
 		turns, _ := arrayAt(payload, 0)
 		if !slices.ContainsFunc(turns, func(turn any) bool { rid, _ := stringAt(turn, 0, 1); return rid == session.RID }) {
 			if missing++; missing >= turnMissingPolls {

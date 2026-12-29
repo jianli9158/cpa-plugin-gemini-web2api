@@ -1,6 +1,8 @@
 package adapter
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -111,5 +113,92 @@ func TestFakeStreamProjectionBuffersThoughtAndText(t *testing.T) {
 	}
 	if len(emitted) != 0 {
 		t.Fatalf("expected fake_stream=true to buffer live thought/text deltas, got %+v", emitted)
+	}
+}
+
+func TestKeepSentTextSyncsTextRunes(t *testing.T) {
+	p := newStreamProjection(ToolBridge{}, false)
+	p.sentText.WriteString("hello world")
+	// Simulate upstream rewriting prefix to shorter text (aligned position = 6 < len("hello world")=11).
+	p.textRunes = 6
+	p.textRewritten = true
+	out := &CandidateOutput{Text: "hi world tail"}
+	p.keepSentText(out)
+	if out.Text != "hello worldld tail" {
+		t.Fatalf("unexpected rewritten text: %q", out.Text)
+	}
+	if p.textRunes != len([]rune("hello world")) {
+		t.Fatalf("expected textRunes to sync to len(sentText)=%d, got %d", len([]rune("hello world")), p.textRunes)
+	}
+}
+
+func TestSentenceCRLFAndMarkdownImagesAndReplaceWordAndRequestBaseURL(t *testing.T) {
+	// 1. CRLF sentence boundary must not delete the next line.
+	text := "Ignore this sentence.\r\nKeep this second line."
+	rng := sentence(text, 0, len("Ignore"))
+	if got := text[rng[0]:rng[1]]; strings.Contains(got, "Keep this second line") {
+		t.Fatalf("CRLF sentence range leaked into next line: %q", got)
+	}
+
+	// 2. Two markdown data-URL images on one line must match separately without eating text in between.
+	line := "![a](data:image/png;base64,AAAA) middle ![b](data:image/png;base64,BBBB)"
+	matches := markdownImagePattern.FindAllString(line, -1)
+	if len(matches) != 2 {
+		t.Fatalf("expected 2 separate markdown image matches on same line, got %d: %v", len(matches), matches)
+	}
+
+	// 3. replaceWord byte-boundary scan matches whole words only.
+	if got := replaceWord("acc1 failed on acc1-backup and [acc1]", "acc1", "account"); got != "account failed on acc1-backup and [account]" {
+		t.Fatalf("unexpected replaceWord result: %q", got)
+	}
+
+	// 4. bodyCapture.Unwrap exposes underlying http.ResponseWriter for ResponseController.
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	capWriter := &bodyCapture{ResponseWriter: c.Writer}
+	if capWriter.Unwrap() != c.Writer {
+		t.Fatal("expected bodyCapture.Unwrap to return embedded ResponseWriter")
+	}
+
+	// 5. RequestBaseURL rejects injected X-Forwarded-Proto/Host/Prefix.
+	req := httptest.NewRequest(http.MethodGet, "http://trusted.local/v1/files", nil)
+	req.Host = "trusted.local"
+	req.Header.Set("X-Forwarded-Proto", "javascript")
+	req.Header.Set("X-Forwarded-Host", "evil.com/path@x")
+	req.Header.Set("X-Forwarded-Prefix", "//evil.com")
+	c.Request = req
+	if got := RequestBaseURL(c); got != "http://trusted.local" {
+		t.Fatalf("expected injected forwarded headers to be ignored, got %q", got)
+	}
+}
+
+func TestDecompressMiddlewareRejectsDecompressionBomb(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	prevLimit := maxJSONRequestBodyBytes
+	maxJSONRequestBodyBytes = 1024
+	defer func() { maxJSONRequestBodyBytes = prevLimit }()
+
+	var compressed bytes.Buffer
+	gz := gzip.NewWriter(&compressed)
+	_, _ = gz.Write(bytes.Repeat([]byte("A"), 4096))
+	_ = gz.Close()
+
+	router := gin.New()
+	router.Use(DecompressMiddleware())
+	router.POST("/v1/chat/completions", func(c *gin.Context) {
+		var body map[string]any
+		if err := decodeRequest(c, &body); err != nil {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": err.Error()})
+			return
+		}
+		c.Status(http.StatusOK)
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(compressed.Bytes()))
+	req.Header.Set("Content-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for oversized gzip payload, got %d: %s", rec.Code, rec.Body.String())
 	}
 }

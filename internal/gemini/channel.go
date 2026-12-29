@@ -219,21 +219,35 @@ func (c *Client) openChannel(ctx context.Context, headers string) (*channel, err
 
 // send 在一个上行请求中依次发送 JSPB 编码的 messages
 func (ch *channel) send(ctx context.Context, messages ...any) error {
-	ch.mu.Lock()
-	var body strings.Builder
-	body.WriteString("count=" + strconv.Itoa(len(messages)) + "&ofs=" + strconv.Itoa(ch.ofs))
+	var tail strings.Builder
 	for index, message := range messages {
 		encoded, err := pageJSON(message)
 		if err != nil {
-			ch.mu.Unlock()
 			return fmt.Errorf("encode processSession message: %w", err)
 		}
-		body.WriteString("&req" + strconv.Itoa(index) + "___data__=" + channelEscape(encoded))
+		tail.WriteString("&req")
+		tail.WriteString(strconv.Itoa(index))
+		tail.WriteString("___data__=")
+		tail.WriteString(channelEscape(encoded))
 	}
-	query := "VER=8&gsessionid=" + channelEscape(ch.gsessionid) + "&SID=" + channelEscape(ch.sid) + "&RID=" + strconv.Itoa(ch.rid) + "&AID=" + strconv.Itoa(ch.aid) + "&zx=" + channelZX() + "&t=1"
+	ch.mu.Lock()
+	ofs := ch.ofs
+	rid := ch.rid
+	aid := ch.aid
+	gsessionid := ch.gsessionid
+	sid := ch.sid
 	ch.rid++
 	ch.ofs += len(messages)
 	ch.mu.Unlock()
+
+	var body strings.Builder
+	body.Grow(32 + tail.Len())
+	body.WriteString("count=")
+	body.WriteString(strconv.Itoa(len(messages)))
+	body.WriteString("&ofs=")
+	body.WriteString(strconv.Itoa(ofs))
+	body.WriteString(tail.String())
+	query := "VER=8&gsessionid=" + channelEscape(gsessionid) + "&SID=" + channelEscape(sid) + "&RID=" + strconv.Itoa(rid) + "&AID=" + strconv.Itoa(aid) + "&zx=" + channelZX() + "&t=1"
 	resp, err := ch.client.channelRequest(ctx, http.MethodPost, query, body.String(), false)
 	if err != nil {
 		return err
@@ -326,6 +340,9 @@ func (ch *channel) readFrames(ctx context.Context, reader io.Reader, trace *logg
 			return false, transportProtocolError("接收回答", err)
 		}
 		for _, item := range items {
+			if len(item) < 2 {
+				continue
+			}
 			id, _ := strconv.Atoi(string(item[0]))
 			ch.mu.Lock()
 			ch.aid = max(ch.aid, id)

@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Mag1cFall/Gemini-Web2API/internal/config"
@@ -212,6 +213,8 @@ type AccountPool struct {
 	order []string
 	// registered 是已登记的账号数，作为下一个账号的登记序号
 	registered int
+	// catalogVer 在池内账号、状态或客户端变更时递增，用于上层缓存模型目录快照
+	catalogVer atomic.Uint64
 }
 
 // Cooldown 是一个账号或其某个模型的冷却，Model 为空表示整个账号
@@ -748,8 +751,126 @@ func (p *AccountPool) notify() {
 	p.notifyLocked()
 }
 
+// CatalogVersion 返回账号池目录/状态单调递增版本号
+func (p *AccountPool) CatalogVersion() uint64 {
+	return p.catalogVer.Load()
+}
+
+// AccountIDs 返回池中全部已登录账号 ID 的轻量副本（不含访客会话）
+func (p *AccountPool) AccountIDs() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ids := make([]string, 0, len(p.entries))
+	for _, entry := range p.entries {
+		if entry.guest() {
+			continue
+		}
+		ids = append(ids, entry.AccountID)
+	}
+	return ids
+}
+
+// AccountProxy 返回账号的真实未脱敏代理地址与来源（fixed/direct/global）
+func (p *AccountPool) AccountProxy(accountID string) (proxy string, source string, ok bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	entry := p.entry(accountID)
+	if entry == nil {
+		return "", "", false
+	}
+	return entry.Info.Proxy, entry.Info.ProxySource, true
+}
+
+// PickCandidate 按池内同一套调度策略（空闲槽、localBusy、最大上下文窗口、模型冷却与用量耗尽）从 candidateIDs 中选择账号
+func (p *AccountPool) PickCandidate(ctx context.Context, modelID string, candidateIDs map[string]struct{}) (accountID string, earliestCooldown time.Time) {
+	excluded := p.scopeExcluded(ctx, modelID, nil)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if excluded == nil {
+		excluded = make(map[string]struct{}, len(p.entries))
+	} else {
+		cloned := make(map[string]struct{}, len(excluded)+len(p.entries))
+		for k := range excluded {
+			cloned[k] = struct{}{}
+		}
+		excluded = cloned
+	}
+	for _, entry := range p.entries {
+		if entry.guest() {
+			excluded[entry.AccountID] = struct{}{}
+			continue
+		}
+		if _, ok := candidateIDs[strings.ToLower(strings.TrimSpace(entry.AccountID))]; !ok {
+			excluded[entry.AccountID] = struct{}{}
+		}
+	}
+
+	now := time.Now()
+	supportsOrUninitialized := func(entry *accountEntry) bool {
+		if modelID == "" || entry.Client == nil {
+			return entry.Client != nil
+		}
+		if len(entry.Client.Models()) == 0 {
+			return true
+		}
+		return entry.supportsModel(modelID)
+	}
+	eligible := func(entry *accountEntry) bool {
+		_, skip := excluded[entry.AccountID]
+		return !skip && !entry.guest() && entry.Client != nil && entry.State == StateReady &&
+			p.blockedUntil(entry, now, modelID).IsZero() && supportsOrUninitialized(entry)
+	}
+	start := p.index
+	if p.strategy == FillFirst {
+		start = 0
+	}
+	for _, pass := range []int{0, 1, 2} {
+		candidate := func(entry *accountEntry) bool {
+			if !eligible(entry) {
+				return false
+			}
+			isLocal := entry.Client.HasCustomAppModel(modelID)
+			switch pass {
+			case 0:
+				return !entry.Client.Busy() && (!isLocal || !entry.localBusy)
+			case 1:
+				return isLocal && !entry.localBusy
+			default:
+				return true
+			}
+		}
+		maxContextWindow := -1
+		for _, entry := range p.entries {
+			if candidate(entry) {
+				maxContextWindow = max(maxContextWindow, entry.Client.ContextWindow())
+			}
+		}
+		for offset := uint64(0); offset < uint64(len(p.entries)); offset++ {
+			idx := (start + offset) % uint64(len(p.entries))
+			entry := p.entries[idx]
+			if candidate(entry) && entry.Client.ContextWindow() == maxContextWindow {
+				p.index = idx + 1
+				return entry.AccountID, time.Time{}
+			}
+		}
+	}
+
+	var earliest time.Time
+	for _, entry := range p.entries {
+		if _, skip := excluded[entry.AccountID]; skip || entry.Client == nil || entry.State != StateReady || !supportsOrUninitialized(entry) {
+			continue
+		}
+		if until := p.blockedUntil(entry, now, modelID); !until.IsZero() && (earliest.IsZero() || until.Before(earliest)) {
+			earliest = until
+		}
+	}
+	return "", earliest
+}
+
 // notifyLocked 唤醒等待账号变化的调用方与每个排队键的队首，调用方持有 p.mu
 func (p *AccountPool) notifyLocked() {
+	p.catalogVer.Add(1)
 	close(p.changed)
 	p.changed = make(chan struct{})
 	for _, waiters := range p.queues {
@@ -1460,7 +1581,7 @@ func (e *accountEntry) status(now time.Time) AccountStatus {
 	}
 	switch e.Info.ProxySource {
 	case "fixed":
-		status.FixedProxy = e.Info.Proxy
+		status.FixedProxy = proxypool.Redact(e.Info.Proxy)
 	case "direct":
 		status.FixedProxy = proxypool.Direct
 	}

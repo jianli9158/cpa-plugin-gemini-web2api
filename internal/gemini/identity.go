@@ -169,19 +169,33 @@ func (b *chromeBuild) clientProfile() profiles.ClientProfile {
 		base.GetHttp3Settings(), base.GetHttp3SettingsOrder(), base.GetHttp3PriorityParam(), base.GetHttp3PseudoHeaderOrder(), base.GetHttp3SendGreaseFrames())
 }
 
-var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+var disallowedRemotePrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("2002::/16"),
+}
 
-// IsDisallowedRemoteIP 报告远端媒体目标地址是否属于本机、私网、CGNAT、链路本地、组播或未指定地址
+// IsDisallowedRemoteIP 报告远端媒体目标地址是否属于本机、私网、CGNAT、保留地址、链路本地、组播或未指定地址
 func IsDisallowedRemoteIP(ip netip.Addr) bool {
 	ip = ip.Unmap()
-	return !ip.IsValid() ||
+	if !ip.IsValid() ||
 		ip.IsLoopback() ||
 		ip.IsPrivate() ||
 		ip.IsLinkLocalUnicast() ||
 		ip.IsLinkLocalMulticast() ||
 		ip.IsMulticast() ||
-		ip.IsUnspecified() ||
-		cgnatPrefix.Contains(ip)
+		ip.IsUnspecified() {
+		return true
+	}
+	for _, prefix := range disallowedRemotePrefixes {
+		if prefix.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // newCookieJar 创建按 RFC 6265 匹配域、host-only 与路径的 Cookie jar

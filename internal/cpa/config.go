@@ -11,6 +11,7 @@ import (
 	"github.com/Mag1cFall/Gemini-Web2API/internal/app"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/chromeauth"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/config"
+	"github.com/Mag1cFall/Gemini-Web2API/internal/logging"
 	"gopkg.in/yaml.v3"
 )
 
@@ -367,7 +368,11 @@ func ParsePluginConfig(raw []byte) (PluginConfig, config.Config, string, error) 
 	accountOrder := config.SplitList(pcfg.AccountOrder)
 	var modelAccounts map[string][]string
 	if s := strings.TrimSpace(pcfg.ModelAccounts); s != "" {
-		if parsed, err := config.ParseModelAccounts(s); err == nil {
+		parsed, err := config.ParseModelAccounts(s)
+		if err != nil {
+			logging.Warn(logging.SourceService, "model_accounts 含无效项，已忽略错误项并保留其余绑定", "原因", err)
+		}
+		if len(parsed) > 0 {
 			modelAccounts = parsed
 		}
 	}

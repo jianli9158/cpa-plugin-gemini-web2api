@@ -1227,15 +1227,18 @@ func (m *Manager) ImportState(data []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	unlock := m.operate(state.Metadata.ID)
 	m.mu.Lock()
 	existing := m.accounts[state.Metadata.ID]
 	m.mu.Unlock()
+	if err := file.Write(); err != nil {
+		unlock()
+		return "", err
+	}
 	if existing != nil && existing.account.File != nil {
 		existing.account.File.Detach()
 	}
-	if err := file.Write(); err != nil {
-		return "", err
-	}
+	unlock()
 	return m.addFile(file.Path())
 }
 

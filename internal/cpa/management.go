@@ -246,22 +246,13 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 		path = "/v0/management" + path
 	}
 
-	// Allow runtime access even when serviceStopped is true for management routes
-	p.mu.RLock()
-	rt := p.runtime
-	p.mu.RUnlock()
-	if rt == nil {
-		var err error
-		wasStopped := p.serviceStopped.Swap(false)
-		rt, err = p.Runtime()
-		if wasStopped {
-			p.serviceStopped.Store(true)
-		}
-		if err != nil {
-			return jsonManagementResponse(http.StatusInternalServerError, map[string]any{
-				"error": err.Error(),
-			}), nil
-		}
+	// Allow runtime access even when serviceStopped is true without toggling serviceStopped
+	// or auto-starting background account/guest workers while stopped.
+	rt, err := p.ensureRuntime(true)
+	if err != nil {
+		return jsonManagementResponse(http.StatusInternalServerError, map[string]any{
+			"error": err.Error(),
+		}), nil
 	}
 
 	switch {
@@ -317,9 +308,15 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 		if len(req.Body) > 0 {
 			_ = json.Unmarshal(req.Body, &body)
 		}
-		proxy := strings.TrimSpace(body.Proxy)
-		if proxy == "" {
-			proxy = p.AppConfig().ProxyURL
+		proxy, _ := resolveSubmittedProxy(rt, body.AccountID, body.Proxy)
+		if proxy == "" || isRedactedProxyString(proxy) {
+			if realProxy, src, ok := rt.Pool.AccountProxy(body.AccountID); ok && realProxy != "" && src != "direct" {
+				proxy = realProxy
+			} else if _, st, rErr := rt.ReadAccountStorageState(body.AccountID); rErr == nil && st != nil && st.Metadata.Proxy != "" {
+				proxy = st.Metadata.Proxy
+			} else {
+				proxy = p.AppConfig().ProxyURL
+			}
 		}
 		res, err := chromeauth.RunIncognitoLogin(p.baseContext(), p.buildIsolatedLoginRequest(rt, proxy, body.AccountID, body.Browser))
 		if err != nil {
@@ -366,9 +363,15 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 		if len(req.Body) > 0 {
 			_ = json.Unmarshal(req.Body, &body)
 		}
-		proxy := strings.TrimSpace(body.Proxy)
-		if proxy == "" {
-			proxy = p.AppConfig().ProxyURL
+		proxy, _ := resolveSubmittedProxy(rt, body.AccountID, body.Proxy)
+		if proxy == "" || isRedactedProxyString(proxy) {
+			if realProxy, src, ok := rt.Pool.AccountProxy(body.AccountID); ok && realProxy != "" && src != "direct" {
+				proxy = realProxy
+			} else if _, st, rErr := rt.ReadAccountStorageState(body.AccountID); rErr == nil && st != nil && st.Metadata.Proxy != "" {
+				proxy = st.Metadata.Proxy
+			} else {
+				proxy = p.AppConfig().ProxyURL
+			}
 		}
 		res, err := chromeauth.RunIncognitoLogin(p.baseContext(), p.buildIsolatedLoginRequest(rt, proxy, body.AccountID, body.Browser))
 		if err != nil {
@@ -482,8 +485,14 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 			return jsonManagementResponse(http.StatusBadRequest, map[string]any{"error": "account_id is required"}), nil
 		}
 		if body.Proxy != nil {
-			if err := rt.Accounts.SetProxy(accID, strings.TrimSpace(*body.Proxy)); err != nil {
-				return jsonManagementResponse(http.StatusBadRequest, map[string]any{"error": err.Error()}), nil
+			resolvedProxy, unchanged := resolveSubmittedProxy(rt, accID, *body.Proxy)
+			if !unchanged {
+				if isRedactedProxyString(resolvedProxy) {
+					return jsonManagementResponse(http.StatusBadRequest, map[string]any{"error": "检测到脱敏代理密码 xxxxx，请输入完整代理密码或留空使用代理池"}), nil
+				}
+				if err := rt.Accounts.SetProxy(accID, resolvedProxy); err != nil {
+					return jsonManagementResponse(http.StatusBadRequest, map[string]any{"error": err.Error()}), nil
+				}
 			}
 		}
 		if body.Enabled != nil {
@@ -578,6 +587,25 @@ func redactProxyURLString(raw string) string {
 		return trimmed
 	}
 	return parsed.Redacted()
+}
+
+// resolveSubmittedProxy 识别前端回传的脱敏代理串，避免把脱敏密码 xxxxx 写回固定代理或覆盖代理池绑定
+func resolveSubmittedProxy(rt *app.PluginRuntime, accountID string, submitted string) (proxy string, unchanged bool) {
+	trimmed := strings.TrimSpace(submitted)
+	if trimmed == "" || rt == nil || strings.TrimSpace(accountID) == "" {
+		return trimmed, false
+	}
+	if _, st, err := rt.ReadAccountStorageState(accountID); err == nil && st != nil && st.Metadata.Proxy != "" {
+		if trimmed == st.Metadata.Proxy || trimmed == redactProxyURLString(st.Metadata.Proxy) {
+			return st.Metadata.Proxy, true
+		}
+	}
+	if realProxy, src, ok := rt.Pool.AccountProxy(accountID); ok && realProxy != "" && src != "direct" {
+		if trimmed == redactProxyURLString(realProxy) {
+			return realProxy, true
+		}
+	}
+	return trimmed, false
 }
 
 func (p *Plugin) buildAccountsAndCooldowns(rt *app.PluginRuntime) ([]adminAccountView, []adminCooldownItemView) {

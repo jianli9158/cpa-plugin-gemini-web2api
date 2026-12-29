@@ -123,6 +123,13 @@ func runCamoufoxLogin(
 		close(waitDone)
 	}()
 
+	var releaseProcOnce sync.Once
+	releaseProc := func() {
+		releaseProcOnce.Do(func() {
+			releaseIsolatedProcess(procHandle)
+		})
+	}
+
 	var bidi *bidiClient
 	closeBrowser := func() error {
 		if bidi != nil {
@@ -133,7 +140,7 @@ func runCamoufoxLogin(
 		}
 		select {
 		case <-waitDone:
-			releaseIsolatedProcess(procHandle)
+			releaseProc()
 			return nil
 		case <-time.After(1500 * time.Millisecond):
 		}
@@ -142,10 +149,10 @@ func runCamoufoxLogin(
 		}
 		select {
 		case <-waitDone:
-			releaseIsolatedProcess(procHandle)
+			releaseProc()
 			return nil
 		case <-time.After(2 * time.Second):
-			releaseIsolatedProcess(procHandle)
+			releaseProc()
 			return errors.New("等待 Camoufox 进程退出超时")
 		}
 	}
@@ -153,7 +160,7 @@ func runCamoufoxLogin(
 		if !procExited.Load() {
 			_ = closeBrowser()
 		} else {
-			releaseIsolatedProcess(procHandle)
+			releaseProc()
 		}
 	}()
 

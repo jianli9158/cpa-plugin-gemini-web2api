@@ -189,6 +189,9 @@ func (c *Client) runTelemetryWorker() {
 		fn := c.telemetry.queue[0]
 		c.telemetry.queue[0] = nil
 		c.telemetry.queue = c.telemetry.queue[1:]
+		if len(c.telemetry.queue) == 0 {
+			c.telemetry.queue = c.telemetry.queue[:0]
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), telemetryRequestTimeout)
 		c.telemetry.cancel = cancel
 		c.telemetry.mu.Unlock()
