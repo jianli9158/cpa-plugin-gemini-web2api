@@ -365,11 +365,10 @@ func clearcutTZOffsetSeconds(now time.Time) int {
 	return -east
 }
 
-// clearcutBrowserInfo 按当前账号绑定的 Chrome 构建生成 Clearcut clientInfo 中的浏览器版本元组
+// clearcutBrowserInfo 按当前账号绑定的客户端身份生成 Clearcut clientInfo 中的浏览器版本元组
 func (c *Client) clearcutBrowserInfo() []any {
-	b := c.chromeBuild()
-	brands := parseBrandList(b.brands)
-	return []any{brands, 0, "Windows", "10.0.0", "x86", "", b.version}
+	brands := parseBrandList(c.brands())
+	return []any{brands, 0, "Windows", "10.0.0", "x86", "", c.browserVersion()}
 }
 
 // clearcutClientInfo 构造 Clearcut LogRequest 顶层的 clientInfo 数组
@@ -437,7 +436,7 @@ func (c *Client) sendClearcut2060PageLoad(ctx context.Context, bootstrap Bootstr
 	})
 	ve2, _ := pageJSON([]any{
 		[]any{[]any{sessUs, 0, 0}, seq2},
-		[]any{[]any{283462, map[string]any{"618": []any{[]any{t2}}, "882": []any{[]any{nil, nil, nil, nil, nil, nil, nil, 1}}}}},
+		[]any{[]any{283462, map[string]any{"618": []any{[]any{t2}}, "882": []any{[]any{nil, nil, nil, nil, nil, nil, nil, c.requestSource()}}}}},
 		nil, []any{283462}, nil, nil, nil, nil,
 		[]any{[]any{[]any{sessUs, 0, 0}, seq2}},
 	})
@@ -501,12 +500,13 @@ func (c *Client) sendClearcut2060Turn(ctx context.Context, bootstrap Bootstrap, 
 		rootSeq = 2
 	}
 
-	rootNode := []any{283462, map[string]any{"882": []any{[]any{nil, nil, nil, nil, nil, nil, nil, 1}}}}
+	src := c.requestSource()
+	rootNode := []any{283462, map[string]any{"882": []any{[]any{nil, nil, nil, nil, nil, nil, nil, src}}}}
 	chatNode := []any{173898, map[string]any{"273": []any{1}}}
 	streamNode := []any{268632, map[string]any{"273": []any{1}}}
 	composerNode := []any{303810}
 	modelExt882 := make([]any, 35)
-	modelExt882[0] = []any{nil, nil, nil, nil, nil, nil, nil, 1}
+	modelExt882[0] = []any{nil, nil, nil, nil, nil, nil, nil, src}
 	modelExt882[8] = []any{0, bootstrap.Language, 0, ""}
 	modelExt882[22] = []any{model.Hash}
 	modelExt882[34] = []any{0}
@@ -638,8 +638,8 @@ func (c *Client) sendClearcut2060Turn(ctx context.Context, bootstrap Bootstrap, 
 		})
 	}
 	turnContainer([]any{[]any{275422, map[string]any{"273": []any{1}, "618": []any{[]any{tMount}}}}})
-	turnContainer([]any{[]any{273008, map[string]any{"618": []any{[]any{tMount}}, "882": []any{[]any{"", "", nil, nil, nil, nil, nil, 1, 1, nil, nil, nil, 0}}}}})
-	turnContainer([]any{[]any{173924, map[string]any{"618": []any{[]any{tMount}}, "882": []any{[]any{"", "", nil, nil, nil, nil, nil, 1, 1, nil, nil, nil, 0}}}}})
+	turnContainer([]any{[]any{273008, map[string]any{"618": []any{[]any{tMount}}, "882": []any{[]any{"", "", nil, nil, nil, nil, nil, src, 1, nil, nil, nil, 0}}}}})
+	turnContainer([]any{[]any{173924, map[string]any{"618": []any{[]any{tMount}}, "882": []any{[]any{"", "", nil, nil, nil, nil, nil, src, 1, nil, nil, nil, 0}}}}})
 	turnContainer([]any{
 		[]any{173900, nil, nil, []any{1}, map[string]any{"273": []any{1}, "618": []any{[]any{tMount}}}},
 		[]any{283401, nil, nil, nil, nil, 1, map[string]any{"273": []any{1}, "618": []any{[]any{tMount}}}},
@@ -782,10 +782,11 @@ func (c *Client) sendClearcut2392Streamz(ctx context.Context, bootstrap Bootstra
 			rows,
 		})
 	}
+	srcName := c.requestSourceName()
 	metrics = append(metrics,
-		[]any{"/client_streamz/bard_chat_ui/side_nav/loading_latency", nil, []string{"request_source"}, []any{[]any{[]any{[]any{"SOURCE_BARD_WEB"}}, []any{nil, readyMs * 0.45}}}},
-		[]any{"/client_streamz/bard_chat_ui/input_area/ready_latency", nil, []string{"request_source"}, []any{[]any{[]any{[]any{"SOURCE_BARD_WEB"}}, []any{nil, readyMs * 0.90}}}},
-		[]any{"/client_streamz/bard_chat_ui/home_page/ready_latency", nil, []string{"request_source"}, []any{[]any{[]any{[]any{"SOURCE_BARD_WEB"}}, []any{nil, readyMs}}}},
+		[]any{"/client_streamz/bard_chat_ui/side_nav/loading_latency", nil, []string{"request_source"}, []any{[]any{[]any{[]any{srcName}}, []any{nil, readyMs * 0.45}}}},
+		[]any{"/client_streamz/bard_chat_ui/input_area/ready_latency", nil, []string{"request_source"}, []any{[]any{[]any{[]any{srcName}}, []any{nil, readyMs * 0.90}}}},
+		[]any{"/client_streamz/bard_chat_ui/home_page/ready_latency", nil, []string{"request_source"}, []any{[]any{[]any{[]any{srcName}}, []any{nil, readyMs}}}},
 		[]any{"/client_streamz/bard_chat_ui/zero_state/zss_suppressed", nil, []string{"suppressed"}, []any{[]any{[]any{[]any{nil, nil, 1}}, []any{1}}}},
 	)
 	streamzJSON, _ := pageJSON([]any{metrics})
@@ -910,7 +911,7 @@ func (c *Client) sendCCMPageView(ctx context.Context, navStarted time.Time) {
 func (c *Client) sendGAWCPageLoad(ctx context.Context, bootstrap Bootstrap) {
 	now := time.Now()
 	seq, navID, cid, sid, tfd, _ := c.nextGAWCState(now)
-	ua := ChromeUserAgent(c.chromeBuild().major)
+	ua := c.userAgent()
 
 	query := c.gaWCBaseQuery(navID, cid, sid, seq, tfd, nil)
 	line1 := buildOrderedQuery([][2]string{
@@ -941,7 +942,7 @@ func (c *Client) sendGAWCPageLoad(ctx context.Context, bootstrap Bootstrap) {
 
 // sendGAWCSendEvents 发送提示词提交时的 G-WC57KJ50ZZ 356556 与 173899 上报
 func (c *Client) sendGAWCSendEvents(ctx context.Context, bootstrap Bootstrap) {
-	ua := ChromeUserAgent(c.chromeBuild().major)
+	ua := c.userAgent()
 
 	now1 := time.Now()
 	seq1, navID, cid, sid, tfd1, et1 := c.nextGAWCState(now1)
@@ -978,7 +979,7 @@ func (c *Client) sendGAWCSendEvents(ctx context.Context, bootstrap Bootstrap) {
 func (c *Client) sendGAWCConversationMode(ctx context.Context, bootstrap Bootstrap, mode int) {
 	now := time.Now()
 	seq, navID, cid, sid, tfd, et := c.nextGAWCState(now)
-	ua := ChromeUserAgent(c.chromeBuild().major)
+	ua := c.userAgent()
 	q := c.gaWCBaseQuery(navID, cid, sid, seq, tfd, [][2]string{
 		{"en", "current_conversation_mode"},
 		{"ep.page_locale", "default"},
@@ -998,7 +999,7 @@ func (c *Client) sendGAWCConversationMode(ctx context.Context, bootstrap Bootstr
 func (c *Client) sendGABFPageView(ctx context.Context) {
 	now := time.Now()
 	seq, navID, cid, sid, tfd, _ := c.nextGABFState(now)
-	ua := ChromeUserAgent(c.chromeBuild().major)
+	ua := c.userAgent()
 	q := c.gaBFBaseQuery(navID, cid, sid, seq, tfd, false, [][2]string{
 		{"en", "page_view"},
 		{"ep.user_onboarding_status", "available"},
@@ -1017,7 +1018,7 @@ func (c *Client) sendGABFPageView(ctx context.Context) {
 func (c *Client) sendGABFSendEvent(ctx context.Context) {
 	now := time.Now()
 	seq, navID, cid, sid, tfd, et := c.nextGABFState(now)
-	ua := ChromeUserAgent(c.chromeBuild().major)
+	ua := c.userAgent()
 	q := c.gaBFBaseQuery(navID, cid, sid, seq, tfd, true, [][2]string{
 		{"en", "173899"},
 		{"_c", "1"},
@@ -1063,7 +1064,7 @@ func (c *Client) sendMeasurementConversion(ctx context.Context) {
 		{"auid", auid},
 		{"uaa", "x86"},
 		{"uab", "64"},
-		{"uafvl", gaFullVersionList(c.chromeBuild().fullBrands)},
+		{"uafvl", gaFullVersionList(c.fullBrands())},
 		{"uamb", "0"},
 		{"uam", ""},
 		{"uap", "Windows"},
@@ -1121,7 +1122,7 @@ func (c *Client) gaWCBaseQuery(navID int64, cid, sid string, seq, tfd int64, ext
 		{"sr", "2048x1152"},
 		{"uaa", "x86"},
 		{"uab", "64"},
-		{"uafvl", gaFullVersionList(c.chromeBuild().fullBrands)},
+		{"uafvl", gaFullVersionList(c.fullBrands())},
 		{"uam", ""},
 		{"uamb", "0"},
 		{"uap", "Windows"},

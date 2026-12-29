@@ -303,7 +303,7 @@ func (d *FrameDecoder) decodePayload(payload []any, state *ConversationState, em
 			}
 		}
 
-		thought, _ := stringAt(candidate, 37, 0, 0)
+		thought := extractCandidateThought(candidate)
 		thought = normalizeSnapshot(thought)
 		if event, changed := diffSnapshot(EventThought, candidateIndex, d.thoughts[candidateIndex], thought); changed {
 			d.thoughts[candidateIndex] = thought
@@ -337,6 +337,40 @@ func (d *FrameDecoder) decodePayload(payload []any, state *ConversationState, em
 		candidateIndex++
 	}
 	return nil
+}
+
+// extractCandidateThought 提取候选回答中的思考快照：优先读取旧版 candidate[37][0][0]（_.jXd 第 1 字段），为空时回退拼接新版结构化思考步骤 candidate[37][1]（_.jXd 第 2 字段 p5d 列表）
+func extractCandidateThought(candidate []any) string {
+	if thought, _ := stringAt(candidate, 37, 0, 0); thought != "" {
+		return thought
+	}
+	steps, ok := arrayAt(candidate, 37, 1)
+	if !ok || len(steps) == 0 {
+		return ""
+	}
+	var parts []string
+	for _, rawStep := range steps {
+		step, ok := rawStep.([]any)
+		if !ok {
+			continue
+		}
+		header, _ := stringAt(step, 5)
+		body, _ := stringAt(step, 0, 0)
+		if body == "" {
+			body, _ = stringAt(step, 4, 0)
+		}
+		header = strings.TrimSpace(header)
+		body = strings.TrimSpace(body)
+		switch {
+		case header != "" && body != "" && !strings.HasPrefix(body, header):
+			parts = append(parts, header+"\n"+body)
+		case body != "":
+			parts = append(parts, body)
+		case header != "":
+			parts = append(parts, header)
+		}
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 func (d *FrameDecoder) decodeImageProgress(payload []any, emit func(Event) error) error {

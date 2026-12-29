@@ -46,13 +46,14 @@ func TestPluginLifecycleAndCapabilities(t *testing.T) {
 	if !strings.Contains(string(regJSON), `"Name":"gemini-web2api"`) {
 		t.Fatalf("unexpected registration metadata: %s", string(regJSON))
 	}
-	if !strings.Contains(string(regJSON), `"Version":"1.1.5"`) ||
+	if !strings.Contains(string(regJSON), `"Version":"1.2.0"`) ||
+		!strings.Contains(string(regJSON), `"client_profile"`) ||
 		!strings.Contains(string(regJSON), `"continue_session"`) ||
 		!strings.Contains(string(regJSON), `"hidden_models"`) ||
 		!strings.Contains(string(regJSON), `"login_browser"`) ||
 		!strings.Contains(string(regJSON), `"camoufox_path"`) ||
 		!strings.Contains(string(regJSON), `"chrome_path"`) {
-		t.Fatalf("expected version 1.1.5 and browser isolation config fields: %s", string(regJSON))
+		t.Fatalf("expected version 1.2.0 and browser isolation config fields: %s", string(regJSON))
 	}
 	if !strings.Contains(string(regJSON), `"executor":true`) || !strings.Contains(string(regJSON), `"auth_provider":true`) {
 		t.Fatalf("missing expected capabilities: %s", string(regJSON))
@@ -220,6 +221,7 @@ func TestPluginLifecycleAndCapabilities(t *testing.T) {
 	statusResp := statusRes.(pluginapi.ManagementResponse)
 	if statusResp.StatusCode != http.StatusOK ||
 		!strings.Contains(string(statusResp.Body), `"routing_strategy":"round-robin"`) ||
+		!strings.Contains(string(statusResp.Body), `"client_profile":"desktop"`) ||
 		!strings.Contains(string(statusResp.Body), `"chrome_available"`) ||
 		!strings.Contains(string(statusResp.Body), `"camoufox_available"`) ||
 		!strings.Contains(string(statusResp.Body), `"isolation_level"`) {

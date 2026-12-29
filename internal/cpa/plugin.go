@@ -311,6 +311,13 @@ func (p *Plugin) handleRegister(raw []byte) (any, error) {
 					Description: "Account load balancing strategy (round-robin or fill-first)",
 				},
 				{
+					Name:        "client_profile",
+					Type:        pluginapi.ConfigFieldTypeEnum,
+					Default:     config.Defaults["CLIENT_PROFILE"],
+					EnumValues:  []string{"desktop", "web"},
+					Description: "Upstream client identity profile: desktop (Windows Gemini Desktop App SOURCE_JXP=40) or web (Chrome browser SOURCE_BARD_WEB=1)",
+				},
+				{
 					Name:        "route_unprefixed_models",
 					Type:        pluginapi.ConfigFieldTypeBoolean,
 					Default:     true,

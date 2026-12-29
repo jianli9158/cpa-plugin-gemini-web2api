@@ -18,9 +18,13 @@
 
 ## Key Features
 
-- **Pure Go Native Shared Library · Zero External Runtime Dependencies**: Uses `Mag1cFall/fhttp` and `bogdanfinn/tls-client` to emulate Chrome 154–159 rolling TLS/HTTP2 fingerprints (including `x-sec-ch-ua-not-a-border` and version pools) with a built-in pure-Go BPE tokenizer directly inside the compiled shared library (`.dylib` / `.so` / `.dll`)—no Python, Node.js, Playwright, and **strictly zero auto-download of external browser binaries** in compliance with CPA Plugin Store guidelines.
+- **Pure Go Native Shared Library · Dual Web & Official Desktop Client Profiles · Zero External Runtime Dependencies**: Uses `Mag1cFall/fhttp` and `bogdanfinn/tls-client` to support both `web` mode (emulating rolling Chrome 154–159 TLS/HTTP2 fingerprints including `x-sec-ch-ua-not-a-border`) and `desktop` mode (emulating the official Gemini Desktop Client `Electron/36.2.1` + `GeminiWindowsApp/1.29.3 (prod)` identity with `SOURCE_JXP = 40` across all RPCs/headers and automatic `F6qrid("[null,13]")` Desktop ToS acceptance). Includes a built-in pure-Go BPE tokenizer compiled directly into `.dylib` / `.so` / `.dll`—no Python, Node.js, Playwright, and **strictly zero auto-download of external browser binaries** in compliance with CPA Plugin Store guidelines.
+- **Low-TTFT Protocol & Streaming Optimizations**:
+  - **BotGuard Payload Contract Compliance**: Strictly omits unpaired `botguardSalt` (`inner[4]`) whenever `botguardResponse` (`inner[3]`) is absent, eliminating upstream validation tarpitting and false-positive canned refusals.
+  - **Per-Level `routingVariantId` & Structured Multi-Step Thought Streaming**: Parses per-thinking-level `routingVariantId` entries from `otAQ7b` into `x-goog-ext-525001261-bin` field 26 (`header[25]`), and decodes both legacy `candidate[37][0][0]` and structured multi-step thoughts `candidate[37][1]` live.
+  - **HTTP/2 Host Pre-Warm & Fast Stream Release**: Pre-warms generation hosts asynchronously via HTTP/2 `OPTIONS` after account init, enables live `response.reasoning_summary_text.delta` streaming by default on `/v1/responses`, and releases non-tool opening text prefixes (`96B/48B`) immediately when client `tools` are attached.
 - **Full Google Gemini Web Model & Feature Coverage**:
-  - **Core Chat & Reasoning Models**: `gemini-default`, `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-4-carbon`, `gemini-4-argon` (with persistent multi-tier model-rename tracking, `google/` & `models/` prefix compatibility, and custom model mappings), with Thinking Level and `-task` thinking controls.
+  - **Core Chat & Reasoning Models**: `gemini-default`, `gemini-helium`, `gemini-neon` / `gemini-4-neon`, `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-4-carbon`, `gemini-4-argon` (with persistent multi-tier model-rename tracking, `google/` & `models/` prefix compatibility, and custom model mappings), with regular Chat 3-tier Thinking Levels (`low` / `medium` / `high`) and `-task` controls.
   - **Feature Variants & Multimodal**: `gemini-3.1-flash-image` (multi-image `n=1..10` generation & editing), `gemini-gif` / `gemini-video-gif`, `gemini-video` (Veo video generation), `gemini-music` (Lyria music), `gemini-canvas`, `gemini-deep-research` (with MCP SSE progress), `gemini-guided-learning`, and audio TTS/STT (`/v1/audio/*`).
   - **Extended Endpoints**: Interactions API (`/v1/interactions`, `/v1beta/interactions`), Gemini Context Caching (`/v1/cachedContents`, `/v1beta/cachedContents`), OpenAI Responses API, and MCP endpoint.
 - **Keyless Guest Session + Multi-Source Google Account Pool (Camoufox-First Isolation + Chrome Fallback)**:
@@ -51,7 +55,7 @@ flowchart LR
         Router["Model Router & Scheduler"] --> Runtime["Gemini-Web2API PluginRuntime"]
         Runtime --> Pool["Account Pool & Cooldown Store"]
         Runtime --> Mgr["Account Manager (Guest / CookieRotator / Camoufox-or-Chrome Login)"]
-        Runtime --> TLS["Chrome 154-159 uTLS / HTTP2 Client"]
+        Runtime --> TLS["Web Chrome 154-159 / Desktop JXP(40) uTLS & HTTP2 Client"]
     end
     TLS -->|"Bard StreamGenerate / BatchExecute RPC"| Google["gemini.google.com Upstream"]
 ```
@@ -65,11 +69,11 @@ Open the CLIProxyAPI Management Center (or EasyCLIProxyAPI desktop app), navigat
 
 ### Option 2: Download Prebuilt Binary from GitHub Releases
 1. Download the archive for your platform from [Releases](https://github.com/jianli9158/cpa-plugin-gemini-web2api/releases):
-   - macOS Apple Silicon: `gemini-web2api_1.1.5_darwin_arm64.zip`
-   - macOS Intel: `gemini-web2api_1.1.5_darwin_amd64.zip`
-   - Linux x86_64: `gemini-web2api_1.1.5_linux_amd64.zip`
-   - Linux ARM64: `gemini-web2api_1.1.5_linux_arm64.zip`
-   - Windows x86_64: `gemini-web2api_1.1.5_windows_amd64.zip`
+   - macOS Apple Silicon: `gemini-web2api_1.2.0_darwin_arm64.zip`
+   - macOS Intel: `gemini-web2api_1.2.0_darwin_amd64.zip`
+   - Linux x86_64: `gemini-web2api_1.2.0_linux_amd64.zip`
+   - Linux ARM64: `gemini-web2api_1.2.0_linux_arm64.zip`
+   - Windows x86_64: `gemini-web2api_1.2.0_windows_amd64.zip`
 2. Extract the dynamic library (`gemini-web2api.dylib` / `gemini-web2api.so` / `gemini-web2api.dll`) into CLIProxyAPI's plugin directory:
    ```text
    plugins/<goos>/<goarch>/gemini-web2api.{dylib,so,dll}
@@ -106,6 +110,7 @@ plugins:
     gemini-web2api:
       enabled: true
       data_dir: "~/.gemini-web2api"
+      client_profile: "web" # web (default rolling Chrome Web) | desktop (official Gemini Desktop Client SOURCE_JXP=40)
       guest_enabled: true
       continue_session: false
       per_account_concurrency: 2

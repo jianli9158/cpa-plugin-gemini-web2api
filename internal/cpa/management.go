@@ -706,6 +706,7 @@ func (p *Plugin) buildStatusManagementResponse(rt *app.PluginRuntime) pluginapi.
 			"ready":            poolStatus.Ready() && !isStopped,
 			"guest_state":      guestState,
 			"routing_strategy": appCfg.RoutingStrategy,
+			"client_profile":   appCfg.ClientProfile,
 			"accounts": map[string]any{
 				"total":         poolStatus.Total,
 				"ready":         poolStatus.Available,

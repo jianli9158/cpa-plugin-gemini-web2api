@@ -18,9 +18,13 @@
 
 ## 核心特性
 
-- **纯 Go 原生编译 · 零外部运行时依赖**：基于 `Mag1cFall/fhttp` 与 `bogdanfinn/tls-client` 模拟 Chrome 154–159 滚动 TLS/HTTP2 指纹（含 `x-sec-ch-ua-not-a-border`、`Sec-CH-UA` 与平台指纹），内置纯 Go BPE 分词器，直接编译为原生共享库（`.dylib` / `.so` / `.dll`），无需 Python、Node.js、Playwright，且严格遵守 CPA 商店规范，**绝不自动下载任何外部浏览器二进制**。
+- **纯 Go 原生编译 · 网页端与官方桌面客户端双画像 · 零外部运行时依赖**：基于 `Mag1cFall/fhttp` 与 `bogdanfinn/tls-client` 支持双客户端请求画像——默认 `web` 模式模拟 Chrome 154–159 滚动 TLS/HTTP2 指纹（含 `x-sec-ch-ua-not-a-border`、`Sec-CH-UA` 与平台指纹），可选 `desktop` 模式完整模拟官方 Gemini 桌面客户端（`Electron/36.2.1` + `GeminiWindowsApp/1.29.3 (prod)` 身份头、`SOURCE_JXP = 40` 全链路协议源标识与 `F6qrid("[null,13]")` 桌面端条款自动确认）；内置纯 Go BPE 分词器，直接编译为原生共享库（`.dylib` / `.so` / `.dll`），无需 Python、Node.js、Playwright，且严格遵守 CPA 商店规范，**绝不自动下载任何外部浏览器二进制**。
+- **首字延迟（TTFT）与常规对话流式协议深度优化**：
+  - **严格对齐上游 BotGuard 载荷契约**：在未携带 `botguardResponse`（`inner[3]`）时严格省略非配对 `botguardSalt`（`inner[4]`），消除上游合规校验拖延与误判拒答；
+  - **思考档位路由变体与新版分步思考流实时解码**：按 `otAQ7b` 策略项解析各思考档位的 `routingVariantId` 并写入 `x-goog-ext-525001261-bin` 第 26 字段（`header[25]`），同时支持旧版 `candidate[37][0][0]` 与新版结构化分步思考 `candidate[37][1]` 实时流式解码；
+  - **生成主机预热与首字即时放行**：初始化账号后异步执行生成主机 HTTP/2 连接预热（`OPTIONS`）；`/v1/responses` 默认实时推送 `response.reasoning_summary_text.delta` 思考流；携带客户端 `tools` 时对非工具调用的常规纯文本前缀（`96B/48B`）即时流式放行，不再整段缓冲至生成结束。
 - **全功能 Google Gemini Web 模型与能力接入**：
-  - **核心对话与推理模型**：支持 `gemini-default`、`gemini-3.8-flash`、`gemini-3.5-flash-lite`、`gemini-4-carbon`、`gemini-4-argon`（含自动跟踪官网多层级模型改名、`google/` 与 `models/` 前缀兼容及自定义模型映射），支持思维链（Thinking Levels）与 `-task` 模型思考控制。
+  - **核心对话与推理模型**：支持 `gemini-default`、`gemini-helium`、`gemini-neon` / `gemini-4-neon`、`gemini-3.8-flash`、`gemini-3.5-flash-lite`、`gemini-4-carbon`、`gemini-4-argon`（含自动跟踪官网多层级模型改名、`google/` 与 `models/` 前缀兼容及自定义模型映射），支持常规对话三档思维链（`low` / `medium` / `high` Thinking Levels）与 `-task` 模型控制。
   - **专属功能变体与多模态**：支持 `gemini-3.1-flash-image`（多图 `n=1..10` 绘图生成/编辑）、`gemini-gif` / `gemini-video-gif`（动图生成）、`gemini-video`（Veo 视频生成）、`gemini-music`（Lyria 音乐）、`gemini-canvas`、`gemini-deep-research`（深度研究与 MCP 进度推送）、`gemini-guided-learning` 以及语音 TTS/STT（`/v1/audio/*`）。
   - **扩展协议与上下文能力**：支持 Interactions API（`/v1/interactions`、`/v1beta/interactions`）、Gemini Context Caching（`/v1/cachedContents`、`/v1beta/cachedContents`）、OpenAI Responses API 与 MCP 协议端点。
 - **免登录访客会话 + 多源 Google 账号池（Camoufox 优先隔离 + Chrome 自动回退）**：
@@ -51,7 +55,7 @@ flowchart LR
         Router["Model Router & Scheduler"] --> Runtime["Gemini-Web2API PluginRuntime"]
         Runtime --> Pool["Account Pool & Cooldown Store"]
         Runtime --> Mgr["Account Manager (Guest / CookieRotator / Camoufox-or-Chrome Login)"]
-        Runtime --> TLS["Chrome 154-159 uTLS / HTTP2 Client"]
+        Runtime --> TLS["Web Chrome 154-159 / Desktop JXP(40) uTLS & HTTP2 Client"]
     end
     TLS -->|"Bard StreamGenerate / BatchExecute RPC"| Google["gemini.google.com Upstream"]
 ```
@@ -65,11 +69,11 @@ flowchart LR
 
 ### 方式二：从 GitHub Releases 下载预编译包
 1. 前往 [Releases](https://github.com/jianli9158/cpa-plugin-gemini-web2api/releases) 下载对应平台的压缩包：
-   - macOS Apple Silicon: `gemini-web2api_1.1.5_darwin_arm64.zip`
-   - macOS Intel: `gemini-web2api_1.1.5_darwin_amd64.zip`
-   - Linux x86_64: `gemini-web2api_1.1.5_linux_amd64.zip`
-   - Linux ARM64: `gemini-web2api_1.1.5_linux_arm64.zip`
-   - Windows x86_64: `gemini-web2api_1.1.5_windows_amd64.zip`
+   - macOS Apple Silicon: `gemini-web2api_1.2.0_darwin_arm64.zip`
+   - macOS Intel: `gemini-web2api_1.2.0_darwin_amd64.zip`
+   - Linux x86_64: `gemini-web2api_1.2.0_linux_amd64.zip`
+   - Linux ARM64: `gemini-web2api_1.2.0_linux_arm64.zip`
+   - Windows x86_64: `gemini-web2api_1.2.0_windows_amd64.zip`
 2. 解压出动态库文件（`gemini-web2api.dylib` / `gemini-web2api.so` / `gemini-web2api.dll`），放入 CLIProxyAPI 的插件目录：
    ```text
    plugins/<goos>/<goarch>/gemini-web2api.{dylib,so,dll}
@@ -106,6 +110,7 @@ plugins:
     gemini-web2api:
       enabled: true
       data_dir: "~/.gemini-web2api"
+      client_profile: "web" # web (默认 Chrome 网页端) | desktop (官方 Gemini 桌面客户端 SOURCE_JXP=40)
       guest_enabled: true
       continue_session: false
       per_account_concurrency: 2
@@ -133,6 +138,7 @@ plugins:
 | 配置项 | 类型 | 默认值 | 说明 |
 | :--- | :---: | :---: | :--- |
 | `data_dir` | `string` | `"~/.gemini-web2api"` | 插件内部账户凭证、冷却状态与请求历史数据库存储路径 |
+| `client_profile` | `string` | `"web"` | 上游请求客户端画像：`web`（默认滚动 Chrome 154–159 网页端，`requestSource=1`）或 `desktop`（官方 Gemini 桌面客户端 `GeminiWindowsApp/1.29.3`，`SOURCE_JXP=40`，亦支持环境变量 `CLIENT_PROFILE` / `GEMINI_CLIENT_PROFILE`） |
 | `guest_enabled` | `bool` | `true` | 是否开启免登录访客（`guest`）匿名会话 |
 | `proxy` | `string` | `""` | 访问 `gemini.google.com` 的上游代理（支持 `http://`、`https://`、`socks5://` 与逗号分隔代理池） |
 | `continue_session` | `bool` | `false` | 是否跨后续请求恢复并续接持久化网页会话（`false` 时每次新建网页会话） |
@@ -166,7 +172,7 @@ plugins:
 启动 CLIProxyAPI 后，插件会**随服务自动启动**（若开启 `guest_enabled` 且未导入账号，还会自动初始化免登录访客会话）。支持以下三种方式管理账号：
 
 ### 方式一：在 ECPA / CPA 控制台直接点击「开始登录」或内置面板启动隔离浏览器（Camoufox 优先 / Chrome 回退）
-1. 在 EasyCLIProxyAPI（或 CLIProxyAPI 管理中心）的 **OAuth 登录** 页面或插件内置管理面板（`/v0/resource/plugins/gemini-web2api/accounts`）找到 **`Gemini-Web2API`**，点击 **「开始登录」** 或 **「🦊 启动本机 Camoufox 环境隔离登录」**。
+1. 在 EasyCLIProxyAPI（或 CLIProxyAPI 管理中心）的 **OAuth 登录** 页面或插件内置管理面板（`/v0/resource/plugins/gemini-web2api/accounts`）找到 **`Gemini-Web2API`**，点击 **「开始登录」** 或 **「启动本机 Camoufox 环境隔离登录」**。
 2. **智能检测与隔离策略（严格零自动下载）**：
    - 插件按以下顺序只读探测本机已安装的 Camoufox（不下载任何二进制）：
      1. 配置项 `camoufox_path` / 环境变量 `GEMINI_CAMOUFOX_PATH`、`CAMOUFOX_PATH`

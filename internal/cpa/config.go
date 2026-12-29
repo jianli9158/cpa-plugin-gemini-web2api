@@ -11,6 +11,7 @@ import (
 	"github.com/Mag1cFall/Gemini-Web2API/internal/app"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/chromeauth"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/config"
+	"github.com/Mag1cFall/Gemini-Web2API/internal/gemini"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/logging"
 	"gopkg.in/yaml.v3"
 )
@@ -105,6 +106,7 @@ type PluginConfig struct {
 	TaskThinking          *bool             `json:"task_thinking" yaml:"task_thinking"`
 	PerAccountConcurrency *int              `json:"per_account_concurrency" yaml:"per_account_concurrency"`
 	RoutingStrategy       string            `json:"routing_strategy" yaml:"routing_strategy"`
+	ClientProfile         string            `json:"client_profile" yaml:"client_profile"`
 	AccountOrder          string            `json:"account_order" yaml:"account_order"`
 	ModelAccounts         string            `json:"model_accounts" yaml:"model_accounts"`
 	RequestBodyLog        *bool             `json:"request_body_log" yaml:"request_body_log"`
@@ -206,6 +208,9 @@ func ParsePluginConfig(raw []byte) (PluginConfig, config.Config, string, error) 
 			}
 			if pcfg.RoutingStrategy == "" {
 				pcfg.RoutingStrategy = opt.RoutingStrategy
+			}
+			if pcfg.ClientProfile == "" {
+				pcfg.ClientProfile = opt.ClientProfile
 			}
 			if pcfg.AccountOrder == "" {
 				pcfg.AccountOrder = opt.AccountOrder
@@ -337,6 +342,12 @@ func ParsePluginConfig(raw []byte) (PluginConfig, config.Config, string, error) 
 		routingStrategy = "round-robin"
 	}
 
+	rawProfile := strings.TrimSpace(pcfg.ClientProfile)
+	if rawProfile == "" {
+		rawProfile = config.Defaults["CLIENT_PROFILE"]
+	}
+	clientProfile := gemini.NormalizeClientProfile(rawProfile)
+
 	logMaxMB := 100
 	if pcfg.LogMaxTotalMB != nil && *pcfg.LogMaxTotalMB >= config.MinLogTotalMB {
 		logMaxMB = *pcfg.LogMaxTotalMB
@@ -409,10 +420,12 @@ func ParsePluginConfig(raw []byte) (PluginConfig, config.Config, string, error) 
 		LogMaxTotalMB:         logMaxMB,
 		PerAccountConcurrency: concurrency,
 		RoutingStrategy:       routingStrategy,
+		ClientProfile:         clientProfile,
 	}
 
 	pcfg.DataDir = dataDir
 	pcfg.AccountsDir = accountsDir
+	pcfg.ClientProfile = clientProfile
 	pcfg.ModelPrefix = strings.TrimSpace(pcfg.ModelPrefix)
 	pcfg.LoginBrowser = chromeauth.NormalizeBrowserPreference(pcfg.LoginBrowser)
 	pcfg.CamoufoxPath = strings.TrimSpace(pcfg.CamoufoxPath)

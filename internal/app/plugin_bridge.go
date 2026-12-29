@@ -27,7 +27,7 @@ const dataDir = "data"
 
 // Version returns the plugin runtime version.
 func Version() string {
-	return "1.1.5"
+	return "1.2.0"
 }
 
 func authDir(paths []string) string {
@@ -153,6 +153,7 @@ func NewPluginRuntime(ctx context.Context, cfg config.Config, runtimeDataDir str
 		SaveHistory:   cfg.SaveHistory,
 		AuthDir:       authDirectory,
 		Concurrency:   cfg.PerAccountConcurrency,
+		ClientProfile: cfg.ClientProfile,
 		GuestEnabled:  guestEnabled,
 	})
 
@@ -248,6 +249,7 @@ func (rt *PluginRuntime) ApplyConfig(next config.Config, guestEnabled bool) {
 		SaveHistory:   next.SaveHistory,
 		AuthDir:       rt.AuthDir,
 		Concurrency:   next.PerAccountConcurrency,
+		ClientProfile: next.ClientProfile,
 		GuestEnabled:  guestEnabled,
 	})
 	if !guestEnabled {

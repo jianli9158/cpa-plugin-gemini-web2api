@@ -202,3 +202,68 @@ func TestDecompressMiddlewareRejectsDecompressionBomb(t *testing.T) {
 		t.Fatalf("expected 413 for oversized gzip payload, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestResponsesThinkingSettingsStreamsThoughtsByDefault(t *testing.T) {
+	// Default empty reasoning / empty summary streams live thoughts at Low level without stalling TTFT.
+	level, include, explicit, err := responsesThinkingSettings(ResponsesRequest{})
+	if err != nil || level != gemini.ThinkingLow || !include || explicit {
+		t.Fatalf("empty reasoning: level=%v include=%v explicit=%v err=%v", level, include, explicit, err)
+	}
+
+	// Explicit high effort with omitted summary must stream live thoughts instead of dropping them.
+	level, include, explicit, err = responsesThinkingSettings(ResponsesRequest{
+		Reasoning: json.RawMessage(`{"effort":"high"}`),
+	})
+	if err != nil || level != gemini.ThinkingHigh || !include || !explicit {
+		t.Fatalf("high effort omitted summary: level=%v include=%v explicit=%v err=%v", level, include, explicit, err)
+	}
+
+	// Explicit effort="none" or summary="none" disables thought output.
+	_, includeNoneEffort, _, err := responsesThinkingSettings(ResponsesRequest{
+		Reasoning: json.RawMessage(`{"effort":"none"}`),
+	})
+	if err != nil || includeNoneEffort {
+		t.Fatalf("effort=none should disable thoughts: include=%v err=%v", includeNoneEffort, err)
+	}
+	_, includeNoneSummary, _, err := responsesThinkingSettings(ResponsesRequest{
+		Reasoning: json.RawMessage(`{"effort":"high","summary":"none"}`),
+	})
+	if err != nil || includeNoneSummary {
+		t.Fatalf("summary=none should disable thoughts: include=%v err=%v", includeNoneSummary, err)
+	}
+}
+
+func TestStreamProjectionToolOpeningFastReleaseVsSuspiciousHold(t *testing.T) {
+	bridge := ToolBridge{
+		Choice:      "auto",
+		Definitions: []ToolDefinition{{Name: "read_file", Parameters: json.RawMessage(`{"type":"object"}`)}},
+	}
+
+	// 1. Clean normal opening clause (< 120 bytes, far below 600 bytes) releases immediately after clause boundary.
+	cleanProj := newStreamProjection(bridge, true)
+	var cleanEmitted []string
+	cleanOpening := "QUIC 是一种基于 UDP 构建的现代低延迟传输协议。\n下面继续展开核心原理"
+	if err := cleanProj.project(gemini.Event{Kind: gemini.EventText, Delta: cleanOpening, Operation: gemini.SnapshotAppend}, func(ev gemini.Event) error {
+		cleanEmitted = append(cleanEmitted, ev.Delta)
+		return nil
+	}); err != nil {
+		t.Fatalf("clean opening project failed: %v", err)
+	}
+	if len(cleanEmitted) == 0 || !strings.HasPrefix(cleanEmitted[0], "QUIC 是一种基于 UDP") {
+		t.Fatalf("expected fast release on clean opening <600B, got emitted=%v held=%q", cleanEmitted, cleanProj.heldText)
+	}
+
+	// 2. Suspicious refusal/quota opening stays held instead of leaking before full refusal check.
+	suspiciousProj := newStreamProjection(bridge, true)
+	var suspiciousEmitted []string
+	suspiciousOpening := "抱歉，由于当前对话中工具调用的配额与次数问题，我接下来需要先说明具体限制。"
+	if err := suspiciousProj.project(gemini.Event{Kind: gemini.EventText, Delta: suspiciousOpening, Operation: gemini.SnapshotAppend}, func(ev gemini.Event) error {
+		suspiciousEmitted = append(suspiciousEmitted, ev.Delta)
+		return nil
+	}); err != nil {
+		t.Fatalf("suspicious opening project failed: %v", err)
+	}
+	if len(suspiciousEmitted) != 0 || !suspiciousProj.holdOpening {
+		t.Fatalf("expected suspicious opening to stay held, got emitted=%v holdOpening=%v", suspiciousEmitted, suspiciousProj.holdOpening)
+	}
+}

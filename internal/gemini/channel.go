@@ -82,7 +82,7 @@ func (c *Client) channelHeaders(bootstrap Bootstrap, modelHeader []byte, request
 		"X-Server-Token:"+bootstrap.ServerToken,
 		"x-goog-ext-525001261-bin:"+encode(modelHeader),
 		"x-goog-ext-73010989-bin:"+encode(encodeJSPB([]any{0})),
-		"x-goog-ext-525005358-bin:"+encode(encodeJSPB([]any{requestID, 1})),
+		"x-goog-ext-525005358-bin:"+encode(encodeJSPB([]any{requestID, c.requestSource()})),
 		"x-goog-ext-73010990-bin:"+encode(encodeJSPB([]any{0, 0, 0})),
 		"X-WebChannel-Content-Type:application/json+protobuf",
 	)

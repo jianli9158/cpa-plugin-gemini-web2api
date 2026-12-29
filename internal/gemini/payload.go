@@ -2,6 +2,14 @@ package gemini
 
 // buildGeneratePayload 按当前官网 99 槽协议清单构造会话配置消息中的生成请求，正文槽为空，提示词由输入消息发送；modelSwitched 表示本轮模型与上一轮或账号默认模型不同
 func buildGeneratePayload(request GenerateRequest, language string, preferences Preferences, requestID, contextID string, temporaryChat, modelSwitched bool) []any {
+	return buildGeneratePayloadWithSource(request, language, preferences, requestID, contextID, temporaryChat, modelSwitched, requestSourceBardWeb)
+}
+
+// buildGeneratePayloadWithSource 按指定 requestSource（网页端 1，桌面客户端 40）构造 99 槽生成请求载荷
+func buildGeneratePayloadWithSource(request GenerateRequest, language string, preferences Preferences, requestID, contextID string, temporaryChat, modelSwitched bool, requestSource int) []any {
+	if requestSource <= 0 {
+		requestSource = requestSourceBardWeb
+	}
 	inner := make([]any, 99)
 
 	attachments := any(nil)
@@ -73,13 +81,15 @@ func buildGeneratePayload(request GenerateRequest, language string, preferences 
 		}
 		inner[71] = []any{conversation.CID, nil, nil, nil, nil, nil, nil, token}
 	}
-	inner[4] = contextID
+	if contextID != "" {
+		inner[4] = contextID
+	}
 	inner[6] = []any{0}
 	inner[7] = 1
 	if request.CustomAppID != "" {
 		inner[9] = []any{[]any{customMCPExtensionPrefix + request.CustomAppID, request.CustomAppName}}
 	}
-	inner[10] = 1
+	inner[10] = requestSource
 	inner[11] = 0
 	inner[18] = 0
 	if request.Gem != "" {

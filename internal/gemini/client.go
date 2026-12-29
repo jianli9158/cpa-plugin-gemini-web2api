@@ -41,8 +41,9 @@ type Client struct {
 	accountID   string
 	language    string
 	// chrome 是账号绑定的 Chrome 构建
-	chrome      *chromeBuild
-	clientID    string
+	chrome        *chromeBuild
+	clientProfile string
+	clientID      string
 	saveHistory bool
 	// guest 表示未登录的访客会话
 	guest bool
@@ -194,7 +195,12 @@ func NewClient(source AccountSource, proxyURL string, saveHistory bool) (*Client
 		language = defaultLanguage
 	}
 	concurrency := max(source.Concurrency, 1)
-	chrome, err := chromeBuildFor(source.Chrome)
+	profile := NormalizeClientProfile(source.ClientProfile)
+	chromeMajor := source.Chrome
+	if profile == ClientProfileDesktop {
+		chromeMajor = desktopChromiumMajor
+	}
+	chrome, err := chromeBuildFor(chromeMajor)
 	if err != nil {
 		return nil, err
 	}
@@ -211,12 +217,13 @@ func NewClient(source AccountSource, proxyURL string, saveHistory bool) (*Client
 		return nil, err
 	}
 	client := &Client{
-		httpClient:  httpClient,
-		mediaClient: mediaClient,
-		accountID:   source.ID,
-		language:    language,
-		chrome:      chrome,
-		clientID:    clientID,
+		httpClient:    httpClient,
+		mediaClient:   mediaClient,
+		accountID:     source.ID,
+		language:      language,
+		chrome:        chrome,
+		clientProfile: profile,
+		clientID:      clientID,
 		saveHistory: saveHistory,
 		requestSlot: semaphore.NewWeighted(int64(concurrency)),
 		yieldSlot:   semaphore.NewWeighted(1),
@@ -469,8 +476,45 @@ func (c *Client) init(ctx context.Context, allowRefresh bool) error {
 	c.timer.origin = time.Now()
 	c.timer.last = 0
 	c.timer.mu.Unlock()
+	c.prewarmGenerationHost()
 	c.emitPageLoadTelemetry(bootstrap, navStarted, time.Since(navStarted))
 	return nil
+}
+
+// prewarmGenerationHost 在真实网络传输层异步预热 geminiweb-pa.clients6.google.com 的 HTTP/2 TLS 连接，避免首次生成承担冷建连耗时
+func (c *Client) prewarmGenerationHost() {
+	cc, ok := c.httpClient.(*chromeClient)
+	if !ok || cc == nil {
+		return
+	}
+	if _, realTransport := cc.client.Transport.(*chromeTransport); !realTransport {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodOptions, channelURL, nil)
+		if err != nil {
+			return
+		}
+		c.applyChromeHeaders(req, true)
+		req.Header.Set("accept", "*/*")
+		req.Header.Set("origin", geminiOrigin)
+		req.Header.Set("referer", geminiOrigin+"/")
+		req.Header.Set("access-control-request-method", http.MethodPost)
+		req.Header.Set("access-control-request-headers", "content-type")
+		req.Header.Set("sec-fetch-mode", "cors")
+		req.Header.Set("sec-fetch-site", "same-site")
+		req.Header.Set("sec-fetch-dest", "empty")
+		req.Header.Set("priority", "u=1, i")
+		req.Header[http.PHeaderOrderKey] = pseudoHeaderOrder
+		resp, err := cc.DoNoCookie(req)
+		if err != nil {
+			return
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+		resp.Body.Close()
+	}()
 }
 
 // Stream 执行一次生成并只输出规范事件，Deep Research 按官网计划、确认与报告流程执行
@@ -635,10 +679,6 @@ func (c *Client) stream(ctx context.Context, request GenerateRequest, emit func(
 	if err != nil {
 		return err
 	}
-	contextID, err := newContextID()
-	if err != nil {
-		return err
-	}
 	previousMode := request.Conversation.Snapshot().ModelMode
 	if previousMode == 0 {
 		previousMode = selectedModelMode(bootstrap.Catalog, bootstrap.Preferences)
@@ -651,7 +691,9 @@ func (c *Client) stream(ctx context.Context, request GenerateRequest, emit func(
 	if request.CustomAppID != "" {
 		payloadReq.Prompt = inputPrompt
 	}
-	inner := buildGeneratePayload(payloadReq, bootstrap.Language, bootstrap.Preferences, streamRequestID, contextID, temporaryChat, model.Mode != previousMode)
+	src := c.requestSource()
+	// 官网 _.fxe 在未附加 BotGuard 签名（inner[3]）时将 botguardResponse 与 botguardSalt（inner[4]）同时置空
+	inner := buildGeneratePayloadWithSource(payloadReq, bootstrap.Language, bootstrap.Preferences, streamRequestID, "", temporaryChat, model.Mode != previousMode, src)
 	streamCtx, stopWatch := watchStreamIdle(ctx)
 	defer stopWatch()
 	chatMode := any(0)
@@ -662,7 +704,7 @@ func (c *Client) stream(ctx context.Context, request GenerateRequest, emit func(
 		chatMode = nil
 	}
 	tier, enterprise := c.headerTier(bootstrap)
-	modelHeader := buildAccountModelHeader(c.features(), model, bootstrap.Language, chatMode, tier, enterprise, request.ThinkingLevel, c.clientID, bootstrap.BL, c.pageTiming())
+	modelHeader := buildAccountModelHeaderWithSource(src, c.features(), model, bootstrap.Language, chatMode, tier, enterprise, request.ThinkingLevel, c.clientID, bootstrap.BL, c.pageTiming())
 
 	emittedTool := false
 	delegated := false
@@ -730,7 +772,7 @@ func (c *Client) stream(ctx context.Context, request GenerateRequest, emit func(
 			defer close(taskTermsDone)
 		}
 		err := session.send(streamCtx,
-			[]any{[]any{[]any{1, model.Hash, bootstrap.Language, streamRequestID}, 0, nil, nil, nil, nil, nil, []any{nil, nil, nil, nil, []any{inner, nil, nil, 1}}}},
+			[]any{[]any{[]any{src, model.Hash, bootstrap.Language, streamRequestID}, 0, nil, nil, nil, nil, nil, []any{nil, nil, nil, nil, []any{inner, nil, nil, 1}}}},
 			[]any{nil, []any{1, nil, nil, nil, nil, nil, nil, nil, []any{inputPrompt}}},
 		)
 		if err == nil {
@@ -1051,7 +1093,7 @@ func (c *Client) ResolveModel(id string) (Model, error) {
 }
 
 func (c *Client) fetchModelCatalog(ctx context.Context, bootstrap Bootstrap, reqID int64) (ModelCatalog, AccountTier, error) {
-	request := batchRequest{rpcID: "otAQ7b", payload: "[1]", sourcePath: "/app", language: catalogLanguage, extension: "[]", reqID: reqID}
+	request := batchRequest{rpcID: "otAQ7b", payload: fmt.Sprintf("[%d]", c.requestSource()), sourcePath: "/app", language: catalogLanguage, extension: "[]", reqID: reqID}
 	payload, err := c.batchExecute(ctx, bootstrap, request)
 	if err != nil {
 		return ModelCatalog{}, AccountTier{}, err
@@ -1173,23 +1215,31 @@ func (c *Client) updateCatalog(catalog ModelCatalog) {
 	c.ObserveCatalog()
 }
 
-// acceptTerms 按官网前端在账号状态不可用时的流程同意服务条款：F6qrid 读取条款版本，读取失败时与页面一样按版本 0；UVb0T 发送条款版本、界面语言与首页 thykhd 令牌，mode 为目录默认模型的 mode
+// acceptTerms 按官网前端在账号状态不可用时的流程同意服务条款：F6qrid 读取条款版本，读取失败时与页面一样按版本 0；UVb0T 发送条款版本、界面语言与首页 thykhd 令牌，桌面端同时携带条款类别 13
 func (c *Client) acceptTerms(ctx context.Context, bootstrap Bootstrap, mode int) error {
 	version := 0
-	payload, err := c.batchExecute(ctx, bootstrap, batchRequest{rpcID: "F6qrid", payload: "[]", sourcePath: "/app", language: bootstrap.Language, extension: "[0]", mode: mode})
+	versionQuery := "[]"
+	if c.isDesktop() {
+		versionQuery = fmt.Sprintf("[null,%d]", desktopTermsCategory)
+	}
+	payload, err := c.batchExecute(ctx, bootstrap, batchRequest{rpcID: "F6qrid", payload: versionQuery, sourcePath: "/app", language: bootstrap.Language, extension: "[0]", mode: mode})
 	if err != nil {
 		logging.Warn(c.accountID, "读取服务条款版本失败，按版本 0 同意", "原因", err)
 	} else {
 		version, _ = intAt(payload, 0)
 	}
-	request, err := json.Marshal([]any{version, bootstrap.Language, bootstrap.TermsToken})
+	acceptArgs := []any{version, bootstrap.Language, bootstrap.TermsToken}
+	if c.isDesktop() {
+		acceptArgs = []any{version, bootstrap.Language, bootstrap.TermsToken, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, desktopTermsCategory}
+	}
+	request, err := json.Marshal(acceptArgs)
 	if err != nil {
 		return err
 	}
 	if _, err := c.batchExecute(ctx, bootstrap, batchRequest{rpcID: "UVb0T", payload: string(request), sourcePath: "/app", language: bootstrap.Language, extension: "[0]", mode: mode}); err != nil {
 		return err
 	}
-	logging.Info(c.accountID, "已同意服务条款", "版本", version)
+	logging.Info(c.accountID, "已同意服务条款", "版本", version, "身份", c.ClientProfile())
 	return nil
 }
 
@@ -1294,9 +1344,10 @@ func (c *Client) postBatch(ctx context.Context, bootstrap Bootstrap, call batchR
 	}
 	req.URL.RawQuery = c.batchQueryWithID(bootstrap, rpcID, call.sourcePath, call.language, call.reqID)
 	c.applyXHRHeaders(req)
-	header := buildGenericHeader(c.features(), call.language, c.clientID, bootstrap.BL, call.mode, call.variant, call.level)
+	src := c.requestSource()
+	header := buildGenericHeaderWithSource(src, c.features(), call.language, c.clientID, bootstrap.BL, call.mode, call.variant, call.level)
 	if call.conversation {
-		header = buildConversationHeader(c.features(), call.language, c.clientID, bootstrap.BL, call.temporaryChat, call.mode, call.variant, call.level)
+		header = buildConversationHeaderWithSource(src, c.features(), call.language, c.clientID, bootstrap.BL, call.temporaryChat, call.mode, call.variant, call.level)
 	}
 	req.Header.Set("x-goog-ext-525001261-jspb", header)
 	req.Header.Set("x-goog-ext-73010989-jspb", call.extension)
