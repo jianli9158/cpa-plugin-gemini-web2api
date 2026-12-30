@@ -22,6 +22,13 @@ type rpcManagementRequest struct {
 	HostCallbackID string `json:"host_callback_id,omitempty"`
 }
 
+type rpcManagementRegistrationRequest struct {
+	BasePath              string `json:"BasePath"`
+	BasePathSnake         string `json:"base_path"`
+	ResourceBasePath      string `json:"ResourceBasePath"`
+	ResourceBasePathSnake string `json:"resource_base_path"`
+}
+
 type rpcManagementRegistrationResponse struct {
 	Routes    []pluginapi.ManagementRoute `json:"routes,omitempty"`
 	Resources []pluginapi.ResourceRoute   `json:"resources,omitempty"`
@@ -157,25 +164,45 @@ func (p *Plugin) handleCLIRun(raw []byte) (any, error) {
 	return pluginapi.CommandLineExecutionResponse{ExitCode: 0}, nil
 }
 
-func (p *Plugin) handleManagementRegister() (any, error) {
+func (p *Plugin) handleManagementRegister(raw []byte) (any, error) {
+	if len(raw) > 0 {
+		var req rpcManagementRegistrationRequest
+		if err := json.Unmarshal(raw, &req); err == nil {
+			basePath := strings.TrimSpace(req.BasePath)
+			if basePath == "" {
+				basePath = strings.TrimSpace(req.BasePathSnake)
+			}
+			resourceBasePath := strings.TrimSpace(req.ResourceBasePath)
+			if resourceBasePath == "" {
+				resourceBasePath = strings.TrimSpace(req.ResourceBasePathSnake)
+			}
+			p.setManagementPaths(basePath, resourceBasePath)
+		}
+	}
+
+	routePrefix := p.managementBasePath()
+	if !strings.HasSuffix(routePrefix, "/"+PluginID) {
+		routePrefix += "/" + PluginID
+	}
+
 	return rpcManagementRegistrationResponse{
 		Routes: []pluginapi.ManagementRoute{
-			{Method: http.MethodGet, Path: "/v0/management/gemini-web2api/status", Description: "Get Gemini-Web2API runtime status, accounts, models, guest session, and cooldowns"},
-			{Method: http.MethodPost, Path: "/v0/management/gemini-web2api/service/start", Description: "Start Gemini-Web2API generation service"},
-			{Method: http.MethodPost, Path: "/v0/management/gemini-web2api/service/stop", Description: "Stop Gemini-Web2API generation service"},
-			{Method: http.MethodPost, Path: "/v0/management/gemini-web2api/guest/relaunch", Description: "Start or relaunch anonymous Gemini Web guest session"},
-			{Method: http.MethodPost, Path: "/v0/management/gemini-web2api/guest/stop", Description: "Stop anonymous Gemini Web guest session"},
-			{Method: http.MethodGet, Path: "/v0/management/gemini-web2api/accounts", Description: "List Gemini-Web2API accounts"},
-			{Method: http.MethodPost, Path: "/v0/management/gemini-web2api/accounts", Description: "Import Gemini-Web2API account from Cookie header, Netscape cookies.txt, or StorageState JSON"},
-			{Method: http.MethodPost, Path: "/v0/management/gemini-web2api/accounts/login-browser", Description: "Launch isolated local browser (Camoufox if installed, else Chrome) to sign in to Google Gemini Web and auto-import account"},
-			{Method: http.MethodPost, Path: "/v0/management/gemini-web2api/accounts/relogin", Description: "Re-authenticate an existing Gemini-Web2API account via isolated local browser (Camoufox if installed, else Chrome)"},
-			{Method: http.MethodPost, Path: "/v0/management/gemini-web2api/accounts/refresh", Description: "Verify and refresh an account's model catalog and usage quota"},
-			{Method: http.MethodPost, Path: "/v0/management/gemini-web2api/accounts/update", Description: "Update account settings (enabled, proxy)"},
-			{Method: http.MethodPost, Path: "/v0/management/gemini-web2api/accounts/delete", Description: "Delete an account"},
-			{Method: http.MethodPost, Path: "/v0/management/gemini-web2api/accounts/sync-auth", Description: "Sync all Gemini-Web2API accounts to CLIProxyAPI auths/ directory"},
-			{Method: http.MethodPost, Path: "/v0/management/gemini-web2api/cooldowns/clear", Description: "Clear account cooldowns"},
-			{Method: http.MethodGet, Path: "/v0/management/gemini-web2api/models", Description: "List discovered Gemini Web models"},
-			{Method: http.MethodGet, Path: "/v0/management/gemini-web2api/logs", Description: "List recent Gemini-Web2API logs"},
+			{Method: http.MethodGet, Path: routePrefix + "/status", Description: "Get Gemini-Web2API runtime status, accounts, models, guest session, and cooldowns"},
+			{Method: http.MethodPost, Path: routePrefix + "/service/start", Description: "Start Gemini-Web2API generation service"},
+			{Method: http.MethodPost, Path: routePrefix + "/service/stop", Description: "Stop Gemini-Web2API generation service"},
+			{Method: http.MethodPost, Path: routePrefix + "/guest/relaunch", Description: "Start or relaunch anonymous Gemini Web guest session"},
+			{Method: http.MethodPost, Path: routePrefix + "/guest/stop", Description: "Stop anonymous Gemini Web guest session"},
+			{Method: http.MethodGet, Path: routePrefix + "/accounts", Description: "List Gemini-Web2API accounts"},
+			{Method: http.MethodPost, Path: routePrefix + "/accounts", Description: "Import Gemini-Web2API account from Cookie header, Netscape cookies.txt, or StorageState JSON"},
+			{Method: http.MethodPost, Path: routePrefix + "/accounts/login-browser", Description: "Launch isolated local browser (Camoufox if installed, else Chrome) to sign in to Google Gemini Web and auto-import account"},
+			{Method: http.MethodPost, Path: routePrefix + "/accounts/relogin", Description: "Re-authenticate an existing Gemini-Web2API account via isolated local browser (Camoufox if installed, else Chrome)"},
+			{Method: http.MethodPost, Path: routePrefix + "/accounts/refresh", Description: "Verify and refresh an account's model catalog and usage quota"},
+			{Method: http.MethodPost, Path: routePrefix + "/accounts/update", Description: "Update account settings (enabled, proxy)"},
+			{Method: http.MethodPost, Path: routePrefix + "/accounts/delete", Description: "Delete an account"},
+			{Method: http.MethodPost, Path: routePrefix + "/accounts/sync-auth", Description: "Sync all Gemini-Web2API accounts to CLIProxyAPI auths/ directory"},
+			{Method: http.MethodPost, Path: routePrefix + "/cooldowns/clear", Description: "Clear account cooldowns"},
+			{Method: http.MethodGet, Path: routePrefix + "/models", Description: "List discovered Gemini Web models"},
+			{Method: http.MethodGet, Path: routePrefix + "/logs", Description: "List recent Gemini-Web2API logs"},
 		},
 		Resources: []pluginapi.ResourceRoute{
 			{
@@ -185,6 +212,70 @@ func (p *Plugin) handleManagementRegister() (any, error) {
 			},
 		},
 	}, nil
+}
+
+func hasPathPrefix(path, prefix string) bool {
+	if prefix == "" {
+		return false
+	}
+	return path == prefix || strings.HasPrefix(path, prefix+"/")
+}
+
+func isPluginResourcePath(method, rawPath, resourceBasePath string) bool {
+	if method != http.MethodGet && method != http.MethodHead {
+		return false
+	}
+	p := normalizeRoutePrefix(rawPath)
+	if p == "" {
+		return false
+	}
+	if p == "/accounts" || p == "/webui" || p == "/" {
+		return true
+	}
+	for _, prefix := range []string{
+		normalizeRoutePrefix(resourceBasePath),
+		"/v8/resource/plugins/" + PluginID,
+		"/v0/resource/plugins/" + PluginID,
+	} {
+		if hasPathPrefix(p, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeManagementSubpath(rawPath, basePath string) string {
+	p := normalizeRoutePrefix(rawPath)
+	if p == "" {
+		return "/"
+	}
+	prefixes := []string{
+		"/v8/management/plugin-routes/" + PluginID,
+		normalizeRoutePrefix(basePath),
+		"/v8/management",
+		"/v0/management",
+	}
+	for _, prefix := range prefixes {
+		if prefix == "" || prefix == "/" {
+			continue
+		}
+		if p == prefix {
+			p = "/"
+			break
+		}
+		if strings.HasPrefix(p, prefix+"/") {
+			p = p[len(prefix):]
+			break
+		}
+	}
+	pluginPrefix := "/" + PluginID
+	if p == pluginPrefix {
+		return "/"
+	}
+	if strings.HasPrefix(p, pluginPrefix+"/") {
+		p = p[len(pluginPrefix):]
+	}
+	return p
 }
 
 type adminAccountView struct {
@@ -232,7 +323,7 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 	}
 
 	// Serve static Web Resource UI only
-	if path == "/accounts" || path == "/webui" || path == "/" || strings.HasPrefix(path, "/v0/resource/plugins/gemini-web2api") {
+	if isPluginResourcePath(method, path, p.resourceBasePathValue()) {
 		return pluginapi.ManagementResponse{
 			StatusCode: http.StatusOK,
 			Headers: http.Header{
@@ -242,9 +333,7 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 			Body: []byte(webUIDashboardHTML),
 		}, nil
 	}
-	if strings.HasPrefix(path, "/gemini-web2api/") {
-		path = "/v0/management" + path
-	}
+	subpath := normalizeManagementSubpath(path, p.managementBasePath())
 
 	// Allow runtime access even when serviceStopped is true without toggling serviceStopped
 	// or auto-starting background account/guest workers while stopped.
@@ -256,10 +345,10 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 	}
 
 	switch {
-	case method == http.MethodGet && path == "/v0/management/gemini-web2api/status":
+	case method == http.MethodGet && subpath == "/status":
 		return p.buildStatusManagementResponse(rt), nil
 
-	case method == http.MethodPost && path == "/v0/management/gemini-web2api/service/start":
+	case method == http.MethodPost && subpath == "/service/start":
 		p.serviceStopped.Store(false)
 		guestEnabled := boolOrDefault(p.Config().GuestEnabled, true)
 		go func() {
@@ -273,7 +362,7 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 		}
 		return p.buildStatusManagementResponse(rt), nil
 
-	case method == http.MethodPost && path == "/v0/management/gemini-web2api/service/stop":
+	case method == http.MethodPost && subpath == "/service/stop":
 		p.serviceStopped.Store(true)
 		if rt.Accounts != nil {
 			rt.Accounts.Pause()
@@ -283,19 +372,19 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 		}
 		return p.buildStatusManagementResponse(rt), nil
 
-
-	case method == http.MethodPost && path == "/v0/management/gemini-web2api/guest/relaunch":
+	case method == http.MethodPost && subpath == "/guest/relaunch":
 		rt.Accounts.RelaunchGuest()
 		return p.buildStatusManagementResponse(rt), nil
 
-	case method == http.MethodPost && path == "/v0/management/gemini-web2api/guest/stop":
+	case method == http.MethodPost && subpath == "/guest/stop":
 		rt.Accounts.StopGuest()
 		return p.buildStatusManagementResponse(rt), nil
-	case method == http.MethodGet && path == "/v0/management/gemini-web2api/accounts":
+
+	case method == http.MethodGet && subpath == "/accounts":
 		views, _ := p.buildAccountsAndCooldowns(rt)
 		return jsonManagementResponse(http.StatusOK, map[string]any{"accounts": views}), nil
 
-	case method == http.MethodPost && path == "/v0/management/gemini-web2api/accounts/login-browser":
+	case method == http.MethodPost && subpath == "/accounts/login-browser":
 		if !p.chromeLogin.TryLock() {
 			return jsonManagementResponse(http.StatusConflict, map[string]any{"error": "已有一个本机隔离浏览器登录窗口正在进行中，请在该窗口完成登录或关闭它后重试"}), nil
 		}
@@ -351,7 +440,7 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 			},
 		}), nil
 
-	case method == http.MethodPost && path == "/v0/management/gemini-web2api/accounts/relogin":
+	case method == http.MethodPost && subpath == "/accounts/relogin":
 		if !p.chromeLogin.TryLock() {
 			return jsonManagementResponse(http.StatusConflict, map[string]any{"error": "已有一个本机隔离浏览器登录窗口正在进行中，请在该窗口完成登录或关闭它后重试"}), nil
 		}
@@ -407,7 +496,7 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 			},
 		}), nil
 
-	case method == http.MethodPost && path == "/v0/management/gemini-web2api/accounts":
+	case method == http.MethodPost && subpath == "/accounts":
 		var body struct {
 			Label        string             `json:"label"`
 			Email        string             `json:"email"`
@@ -457,7 +546,7 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 			"account": map[string]any{"id": importedID},
 		}), nil
 
-	case method == http.MethodPost && path == "/v0/management/gemini-web2api/accounts/refresh":
+	case method == http.MethodPost && subpath == "/accounts/refresh":
 		var body struct {
 			AccountID string `json:"account_id"`
 		}
@@ -473,7 +562,7 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 		models := p.collectCatalogModelsForAccount(accID)
 		return jsonManagementResponse(http.StatusOK, map[string]any{"models_count": len(models), "models": models}), nil
 
-	case method == http.MethodPost && path == "/v0/management/gemini-web2api/accounts/update":
+	case method == http.MethodPost && subpath == "/accounts/update":
 		var body struct {
 			AccountID string  `json:"account_id"`
 			Enabled   *bool   `json:"enabled"`
@@ -505,7 +594,7 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 		_ = p.SyncAccountIDToHostAuth(req.HostCallbackID, accID)
 		return jsonManagementResponse(http.StatusOK, map[string]any{"account": map[string]any{"id": accID}}), nil
 
-	case method == http.MethodPost && path == "/v0/management/gemini-web2api/accounts/delete":
+	case method == http.MethodPost && subpath == "/accounts/delete":
 		var body struct {
 			AccountID string `json:"account_id"`
 		}
@@ -519,7 +608,7 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 		p.RemoveAccountFromHostAuth(accID)
 		return jsonManagementResponse(http.StatusOK, map[string]any{"deleted": accID}), nil
 
-	case method == http.MethodPost && path == "/v0/management/gemini-web2api/accounts/sync-auth":
+	case method == http.MethodPost && subpath == "/accounts/sync-auth":
 		poolStatus := rt.Pool.Status()
 		synced := 0
 		var syncErrors []string
@@ -535,7 +624,7 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 			"errors": syncErrors,
 		}), nil
 
-	case method == http.MethodPost && path == "/v0/management/gemini-web2api/cooldowns/clear":
+	case method == http.MethodPost && subpath == "/cooldowns/clear":
 		var body struct {
 			AccountID string `json:"account_id"`
 			Scope     string `json:"scope"`
@@ -564,11 +653,11 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 		p.notifyHostCooldownReset(req.HostCallbackID, "", accountID, scope)
 		return jsonManagementResponse(http.StatusOK, map[string]any{"cleared": true, "account_id": accountID}), nil
 
-	case method == http.MethodGet && path == "/v0/management/gemini-web2api/models":
+	case method == http.MethodGet && subpath == "/models":
 		models := p.collectCatalogModelsForAccount("")
 		return jsonManagementResponse(http.StatusOK, map[string]any{"models": models}), nil
 
-	case method == http.MethodGet && path == "/v0/management/gemini-web2api/logs":
+	case method == http.MethodGet && subpath == "/logs":
 		logs, _, cancel := logging.Subscribe(500)
 		cancel()
 		return jsonManagementResponse(http.StatusOK, map[string]any{"logs": logs}), nil

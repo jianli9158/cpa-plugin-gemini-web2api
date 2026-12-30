@@ -47,7 +47,7 @@ func TestPluginLifecycleAndCapabilities(t *testing.T) {
 	if !strings.Contains(string(regJSON), `"Name":"gemini-web2api"`) {
 		t.Fatalf("unexpected registration metadata: %s", string(regJSON))
 	}
-	if !strings.Contains(string(regJSON), `"Version":"1.3.1"`) ||
+	if !strings.Contains(string(regJSON), `"Version":"1.3.2"`) ||
 		!strings.Contains(string(regJSON), `"client_profile"`) ||
 		!strings.Contains(string(regJSON), `"resident_worker"`) ||
 		!strings.Contains(string(regJSON), `"warm_workers"`) ||
@@ -59,7 +59,7 @@ func TestPluginLifecycleAndCapabilities(t *testing.T) {
 		!strings.Contains(string(regJSON), `"login_browser"`) ||
 		!strings.Contains(string(regJSON), `"camoufox_path"`) ||
 		!strings.Contains(string(regJSON), `"chrome_path"`) {
-		t.Fatalf("expected version 1.3.1 and resident/browser config fields: %s", string(regJSON))
+		t.Fatalf("expected version 1.3.2 and resident/browser config fields: %s", string(regJSON))
 	}
 	if !strings.Contains(string(regJSON), `"executor":true`) || !strings.Contains(string(regJSON), `"auth_provider":true`) {
 		t.Fatalf("missing expected capabilities: %s", string(regJSON))
@@ -1689,6 +1689,176 @@ func TestSchedulerPickHostDispatchedSessionAffinityAndExclusions(t *testing.T) {
 	other := pickWithSession("codex-sess-B")
 	if other == first {
 		t.Fatalf("expected distinct session codex-sess-B to round-robin to other account, still got %s", other)
+	}
+}
+
+func TestManagementRegisterAndDispatchV8AndLegacyV0(t *testing.T) {
+	t.Setenv("GEMINI_WEB2API_NO_AUTO_BROWSER", "1")
+	tmpDir := t.TempDir()
+	p := cpa.NewPlugin(func(method string, payload []byte) ([]byte, error) {
+		return json.Marshal(pluginabi.Envelope{OK: true, Result: json.RawMessage(`{}`)})
+	})
+	defer func() {
+		_, _ = p.HandleMethod(pluginabi.MethodPluginShutdown, nil)
+	}()
+
+	cfgYAML := []byte("data_dir: " + filepath.ToSlash(tmpDir) + "\nauto_start: false\nguest_enabled: false\n")
+	regReq, _ := json.Marshal(map[string]any{
+		"config_yaml":    cfgYAML,
+		"schema_version": pluginabi.SchemaVersion,
+	})
+	if _, err := p.HandleMethod(pluginabi.MethodPluginRegister, regReq); err != nil {
+		t.Fatalf("plugin.register failed: %v", err)
+	}
+
+	// 1. Register under CPA v8 BasePath and ResourceBasePath (PascalCase Go struct wire format)
+	v8RegRaw, _ := json.Marshal(pluginapi.ManagementRegistrationRequest{
+		BasePath:         "/v8/management",
+		ResourceBasePath: "/v8/resource/plugins/gemini-web2api",
+	})
+	v8RegRes, err := p.HandleMethod(pluginabi.MethodManagementRegister, v8RegRaw)
+	if err != nil {
+		t.Fatalf("management.register v8 failed: %v", err)
+	}
+	v8RegJSON, _ := json.Marshal(v8RegRes)
+	if !strings.Contains(string(v8RegJSON), `"/v8/management/gemini-web2api/status"`) ||
+		!strings.Contains(string(v8RegJSON), `"/v8/management/gemini-web2api/logs"`) ||
+		strings.Contains(string(v8RegJSON), `"/v0/management/gemini-web2api/`) {
+		t.Fatalf("expected all registered management routes under /v8/management/gemini-web2api/*, got: %s", string(v8RegJSON))
+	}
+
+	// auth.login_start must follow host-supplied ResourceBasePath
+	loginStartRaw, _ := json.Marshal(pluginapi.AuthLoginStartRequest{
+		Provider: "gemini-web2api",
+		BaseURL:  "http://127.0.0.1:8317/v8/management",
+	})
+	loginStartRes, err := p.HandleMethod(pluginabi.MethodAuthLoginStart, loginStartRaw)
+	if err != nil {
+		t.Fatalf("auth.login_start failed: %v", err)
+	}
+	loginResp := loginStartRes.(pluginapi.AuthLoginStartResponse)
+	wantLoginURL := "http://127.0.0.1:8317/v8/resource/plugins/gemini-web2api/accounts"
+	if loginResp.URL != wantLoginURL {
+		t.Fatalf("expected login URL %q, got %q", wantLoginURL, loginResp.URL)
+	}
+
+	// 2. Register when BasePath already includes plugin suffix (snake_case wire format)
+	v8ScopedRaw := []byte(`{"base_path":"/v8/management/plugin-routes/gemini-web2api","resource_base_path":"/v8/resource/plugins/gemini-web2api"}`)
+	v8ScopedRes, err := p.HandleMethod(pluginabi.MethodManagementRegister, v8ScopedRaw)
+	if err != nil {
+		t.Fatalf("management.register scoped v8 failed: %v", err)
+	}
+	v8ScopedJSON, _ := json.Marshal(v8ScopedRes)
+	if !strings.Contains(string(v8ScopedJSON), `"/v8/management/plugin-routes/gemini-web2api/status"`) ||
+		strings.Contains(string(v8ScopedJSON), `gemini-web2api/gemini-web2api/status`) {
+		t.Fatalf("expected non-duplicated plugin-routes paths, got: %s", string(v8ScopedJSON))
+	}
+
+	// 3. Static WebUI HTML served on both v0 and v8 resource paths and contains v8 client logic
+	for _, uiPath := range []string{
+		"/v0/resource/plugins/gemini-web2api/accounts",
+		"/v8/resource/plugins/gemini-web2api/accounts",
+		"/accounts",
+	} {
+		reqRaw, _ := json.Marshal(pluginapi.ManagementRequest{
+			Method: http.MethodGet,
+			Path:   uiPath,
+		})
+		res, err := p.HandleMethod(pluginabi.MethodManagementHandle, reqRaw)
+		if err != nil {
+			t.Fatalf("management.handle UI (%s) failed: %v", uiPath, err)
+		}
+		resp := res.(pluginapi.ManagementResponse)
+		body := string(resp.Body)
+		if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Headers.Get("Content-Type"), "text/html") {
+			t.Fatalf("expected 200 text/html for %s, got status=%d ct=%q", uiPath, resp.StatusCode, resp.Headers.Get("Content-Type"))
+		}
+		for _, marker := range []string{
+			"/v8/management/plugins",
+			"/v8/management/plugin-routes/",
+			"X-CPA-Plugin-Generation",
+			"X-CPA-Plugin-SHA256",
+			"isPluginGenerationMismatch",
+		} {
+			if !strings.Contains(body, marker) {
+				t.Fatalf("WebUI served at %s missing v8 marker %q", uiPath, marker)
+			}
+		}
+		if strings.Contains(body, "apiCall('/v0/management/gemini-web2api/") {
+			t.Fatalf("WebUI served at %s still contains hardcoded /v0/management/gemini-web2api/ apiCall", uiPath)
+		}
+	}
+
+	// 4. Management API dispatch across v8 plugin-routes, v8 base, legacy v0, and relative subpaths
+	for _, statusPath := range []string{
+		"/v0/management/gemini-web2api/status",
+		"/v8/management/gemini-web2api/status",
+		"/v8/management/plugin-routes/gemini-web2api/gemini-web2api/status",
+		"/v8/management/plugin-routes/gemini-web2api/status",
+		"/gemini-web2api/status",
+		"/status",
+	} {
+		reqRaw, _ := json.Marshal(pluginapi.ManagementRequest{
+			Method: http.MethodGet,
+			Path:   statusPath,
+		})
+		res, err := p.HandleMethod(pluginabi.MethodManagementHandle, reqRaw)
+		if err != nil {
+			t.Fatalf("management.handle status (%s) failed: %v", statusPath, err)
+		}
+		resp := res.(pluginapi.ManagementResponse)
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(resp.Body), `"client_profile":"desktop"`) {
+			t.Fatalf("unexpected status response for %s: status=%d body=%s", statusPath, resp.StatusCode, string(resp.Body))
+		}
+	}
+
+	// GET /accounts under management prefixes must return JSON accounts list (not HTML)
+	for _, accPath := range []string{
+		"/v8/management/plugin-routes/gemini-web2api/gemini-web2api/accounts",
+		"/v8/management/plugin-routes/gemini-web2api/accounts",
+		"/v8/management/gemini-web2api/accounts",
+		"/v0/management/gemini-web2api/accounts",
+	} {
+		reqRaw, _ := json.Marshal(pluginapi.ManagementRequest{
+			Method: http.MethodGet,
+			Path:   accPath,
+		})
+		res, err := p.HandleMethod(pluginabi.MethodManagementHandle, reqRaw)
+		if err != nil {
+			t.Fatalf("management.handle accounts (%s) failed: %v", accPath, err)
+		}
+		resp := res.(pluginapi.ManagementResponse)
+		if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Headers.Get("Content-Type"), "application/json") || !strings.Contains(string(resp.Body), `"accounts"`) {
+			t.Fatalf("expected 200 JSON accounts for %s, got status=%d ct=%q body=%s", accPath, resp.StatusCode, resp.Headers.Get("Content-Type"), string(resp.Body))
+		}
+	}
+
+	// POST /accounts under v8 plugin-routes must hit JSON import handler, not static HTML
+	postAccRaw, _ := json.Marshal(pluginapi.ManagementRequest{
+		Method: http.MethodPost,
+		Path:   "/v8/management/plugin-routes/gemini-web2api/accounts",
+		Body:   []byte(`{}`),
+	})
+	postAccRes, err := p.HandleMethod(pluginabi.MethodManagementHandle, postAccRaw)
+	if err != nil {
+		t.Fatalf("POST accounts failed: %v", err)
+	}
+	postAccResp := postAccRes.(pluginapi.ManagementResponse)
+	if postAccResp.StatusCode != http.StatusBadRequest || !strings.Contains(string(postAccResp.Body), "cookies or storage_state is required") {
+		t.Fatalf("expected 400 JSON error for empty POST accounts, got status=%d body=%s", postAccResp.StatusCode, string(postAccResp.Body))
+	}
+
+	// Unknown / cross-plugin routes must return 404
+	otherRaw, _ := json.Marshal(pluginapi.ManagementRequest{
+		Method: http.MethodGet,
+		Path:   "/v8/management/plugin-routes/other-plugin/status",
+	})
+	otherRes, err := p.HandleMethod(pluginabi.MethodManagementHandle, otherRaw)
+	if err != nil {
+		t.Fatalf("other-plugin route failed: %v", err)
+	}
+	if otherRes.(pluginapi.ManagementResponse).StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for cross-plugin path, got %+v", otherRes)
 	}
 }
 

@@ -36,7 +36,7 @@
   - **Local Camoufox detection (zero auto-download)**: Persists both `camoufox-fingerprint.json` (C++-level hardware/Canvas/Audio/WebGL/font/timezone/WebRTC isolation) and the per-account browser profile `<accounts_dir>/<id>/camoufox-profile/` across re-logins. Legacy accounts migrating for the first time are pre-seeded with valid Google cookies via WebDriver BiDi; deleting an account removes its profile cleanly.
   - **Local Chrome fallback**: Always launches in a clean temporary isolated/incognito profile so your personal Chrome profile is never touched.
   - Also supports manual Cookie / Playwright StorageState import, background `RotateCookies` rotation, and keyless Guest sessions.
-- **Native 4-Protocol Support & All 9 CLIProxyAPI Plugin Capabilities**: `chat-completions`, `responses`, `anthropic`, and `gemini` input/output, plus `auth_provider`, `model_provider`, `model_router`, `scheduler`, `executor`, `request_lifecycle_plugin`, `quota_provider`, `command_line_plugin`, and `management_api` with embedded WebUI (`/v0/resource/plugins/gemini-web2api/accounts`).
+- **Native 4-Protocol Support & All 9 CLIProxyAPI Plugin Capabilities**: `chat-completions`, `responses`, `anthropic`, and `gemini` input/output, plus `auth_provider`, `model_provider`, `model_router`, `scheduler`, `executor`, `request_lifecycle_plugin`, `quota_provider`, `command_line_plugin`, and `management_api` (embedded WebUI migrated to CPA v8 `/v8/management/plugins` + `/v8/management/plugin-routes/gemini-web2api/...` with `X-CPA-Plugin-Generation` auto-refresh and legacy pre-v8 fallback; backend dynamically honors host-provided `BasePath` and `ResourceBasePath`).
 
 ---
 
@@ -66,12 +66,12 @@ Open the CLIProxyAPI Management Center (or EasyCLIProxyAPI desktop app), navigat
 
 ### Option 2: Download Prebuilt Binary from GitHub Releases
 1. Download the archive for your platform from [Releases](https://github.com/jianli9158/cpa-plugin-gemini-web2api/releases):
-   - macOS Apple Silicon: `gemini-web2api_1.3.1_darwin_arm64.zip`
-   - macOS Intel: `gemini-web2api_1.3.1_darwin_amd64.zip`
-   - Linux x86_64: `gemini-web2api_1.3.1_linux_amd64.zip`
-   - Linux ARM64: `gemini-web2api_1.3.1_linux_arm64.zip`
-   - Windows x86_64: `gemini-web2api_1.3.1_windows_amd64.zip`
-   - Windows ARM64: `gemini-web2api_1.3.1_windows_arm64.zip`
+   - macOS Apple Silicon: `gemini-web2api_1.3.2_darwin_arm64.zip`
+   - macOS Intel: `gemini-web2api_1.3.2_darwin_amd64.zip`
+   - Linux x86_64: `gemini-web2api_1.3.2_linux_amd64.zip`
+   - Linux ARM64: `gemini-web2api_1.3.2_linux_arm64.zip`
+   - Windows x86_64: `gemini-web2api_1.3.2_windows_amd64.zip`
+   - Windows ARM64: `gemini-web2api_1.3.2_windows_arm64.zip`
 2. Extract the dynamic library (`gemini-web2api.dylib` / `gemini-web2api.so` / `gemini-web2api.dll`) into CLIProxyAPI's plugin directory:
    ```text
    plugins/<goos>/<goarch>/gemini-web2api.{dylib,so,dll}

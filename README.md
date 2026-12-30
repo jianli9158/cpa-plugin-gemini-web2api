@@ -38,7 +38,7 @@
   - **本机 Camoufox 隔离登录与资料复用**（纯本地识别，绝不自动下载）：检测到本机已安装 Camoufox 时，通过纯 Go WebDriver BiDi 启动并为每个账号在 `<accounts_dir>/<id>/` 下持久化保存独立的 `camoufox-fingerprint.json`（C++ 级硬件/Canvas/WebGL/Audio/字体/时区隔离）与 `camoufox-profile/` 浏览器资料目录；老账号首次迁移自动预注入历史有效 Google Cookie，后续点击「隔离重登」直接复用原环境与登录记忆，删除账号时一并清理；
   - **本机 Chrome 自动回退**：本机未安装 Camoufox 或指定 `chrome` 模式时，使用本机 Chrome / Edge / Brave 独立临时无痕目录完成登录，不污染日常浏览器配置；
   - 同时支持 **Cookie / Playwright StorageState 粘贴导入** 与 **免登录访客（Guest）会话**，内置后台 Cookie 自动轮换（`RotateCookies`）保活。
-- **四协议原生输入输出与全套 9 大 CLIProxyAPI 插件能力**：同时支持 `chat-completions`、`responses`、`anthropic` 与 `gemini` 格式，完整接入 `auth_provider`、`model_provider`、`model_router`、`scheduler`、`executor`、`request_lifecycle_plugin`、`quota_provider`、`command_line_plugin` 与 `management_api`（含内置账号管理控制台 `/v0/resource/plugins/gemini-web2api/accounts`）。
+- **四协议原生输入输出与全套 9 大 CLIProxyAPI 插件能力**：同时支持 `chat-completions`、`responses`、`anthropic` 与 `gemini` 格式，完整接入 `auth_provider`、`model_provider`、`model_router`、`scheduler`、`executor`、`request_lifecycle_plugin`、`quota_provider`、`command_line_plugin` 与 `management_api`（内置账号管理控制台适配 CPA v8 管理接口 `/v8/management/plugins` 与 `/v8/management/plugin-routes/gemini-web2api/...`，自动携带 `X-CPA-Plugin-Generation` 并在旧版宿主回退 `/v0/management/`，后端按宿主下发的 `BasePath` / `ResourceBasePath` 动态注册）。
 
 ---
 
@@ -68,12 +68,12 @@ flowchart LR
 
 ### 方式二：从 GitHub Releases 下载预编译包
 1. 前往 [Releases](https://github.com/jianli9158/cpa-plugin-gemini-web2api/releases) 下载对应平台的压缩包：
-   - macOS Apple Silicon: `gemini-web2api_1.3.1_darwin_arm64.zip`
-   - macOS Intel: `gemini-web2api_1.3.1_darwin_amd64.zip`
-   - Linux x86_64: `gemini-web2api_1.3.1_linux_amd64.zip`
-   - Linux ARM64: `gemini-web2api_1.3.1_linux_arm64.zip`
-   - Windows x86_64: `gemini-web2api_1.3.1_windows_amd64.zip`
-   - Windows ARM64: `gemini-web2api_1.3.1_windows_arm64.zip`
+   - macOS Apple Silicon: `gemini-web2api_1.3.2_darwin_arm64.zip`
+   - macOS Intel: `gemini-web2api_1.3.2_darwin_amd64.zip`
+   - Linux x86_64: `gemini-web2api_1.3.2_linux_amd64.zip`
+   - Linux ARM64: `gemini-web2api_1.3.2_linux_arm64.zip`
+   - Windows x86_64: `gemini-web2api_1.3.2_windows_amd64.zip`
+   - Windows ARM64: `gemini-web2api_1.3.2_windows_arm64.zip`
 2. 解压出动态库文件（`gemini-web2api.dylib` / `gemini-web2api.so` / `gemini-web2api.dll`），放入 CLIProxyAPI 的插件目录：
    ```text
    plugins/<goos>/<goarch>/gemini-web2api.{dylib,so,dll}

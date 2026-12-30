@@ -582,7 +582,7 @@ func (p *Plugin) handleAuthLoginStart(raw []byte) (any, error) {
 	}
 
 	origin := resolveHostOrigin(req.BaseURL)
-	loginURL := origin + "/v0/resource/plugins/gemini-web2api/accounts"
+	loginURL := origin + p.resourceBasePathValue() + "/accounts"
 	var instructions string
 	if browserBusy {
 		instructions = "Another local isolated browser login window is already in progress. Complete or close that window, or open " + loginURL + " to import cookies."

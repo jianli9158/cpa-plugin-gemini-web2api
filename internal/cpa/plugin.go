@@ -30,10 +30,12 @@ type Plugin struct {
 	inflightWG     sync.WaitGroup
 	ctx            context.Context
 	cancel         context.CancelFunc
-	pluginCfg      PluginConfig
-	appCfg         config.Config
-	dataDir        string
-	runtime        *app.PluginRuntime
+	pluginCfg        PluginConfig
+	appCfg           config.Config
+	dataDir          string
+	mgmtBasePath     string
+	resourceBasePath string
+	runtime          *app.PluginRuntime
 	hostCall       HostCallFunc
 	loginStateMu   sync.Mutex
 	loginStates    map[string]*loginSessionState
@@ -69,6 +71,58 @@ func NewPlugin(hostCall HostCallFunc) *Plugin {
 		hostCall:    hostCall,
 		loginStates: make(map[string]*loginSessionState),
 	}
+}
+
+const (
+	defaultManagementBasePath = "/v0/management"
+	defaultResourceBasePath   = "/v0/resource/plugins/" + PluginID
+)
+
+func normalizeRoutePrefix(raw string) string {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return ""
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	if len(p) > 1 {
+		p = strings.TrimRight(p, "/")
+	}
+	return p
+}
+
+func (p *Plugin) setManagementPaths(basePath, resourceBasePath string) {
+	bp := normalizeRoutePrefix(basePath)
+	rp := normalizeRoutePrefix(resourceBasePath)
+	p.mu.Lock()
+	if bp != "" {
+		p.mgmtBasePath = bp
+	}
+	if rp != "" {
+		p.resourceBasePath = rp
+	}
+	p.mu.Unlock()
+}
+
+func (p *Plugin) managementBasePath() string {
+	p.mu.RLock()
+	bp := p.mgmtBasePath
+	p.mu.RUnlock()
+	if bp != "" {
+		return bp
+	}
+	return defaultManagementBasePath
+}
+
+func (p *Plugin) resourceBasePathValue() string {
+	p.mu.RLock()
+	rp := p.resourceBasePath
+	p.mu.RUnlock()
+	if rp != "" {
+		return rp
+	}
+	return defaultResourceBasePath
 }
 
 func (p *Plugin) SetHostCall(fn HostCallFunc) {
@@ -235,7 +289,7 @@ func (p *Plugin) HandleMethod(method string, raw []byte) (any, error) {
 	case pluginabi.MethodCommandLineExecute, "cli.execute":
 		return p.handleCLIRun(raw)
 	case pluginabi.MethodManagementRegister, "management.routes":
-		return p.handleManagementRegister()
+		return p.handleManagementRegister(raw)
 	case pluginabi.MethodManagementHandle:
 		return p.handleManagementHandle(raw)
 
