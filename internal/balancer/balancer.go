@@ -781,8 +781,75 @@ func (p *AccountPool) AccountProxy(accountID string) (proxy string, source strin
 	return entry.Info.Proxy, entry.Info.ProxySource, true
 }
 
+// CandidateClassification 按池内策略（账号就绪状态、model_accounts 限制、模型支持与冷却）对候选账号进行可用/阻塞分类，供 CPA 宿主原生 SessionAffinitySelector 过滤不可用账号。
+type CandidateClassification struct {
+	Eligible         map[string]struct{}
+	Blocked          map[string]struct{}
+	EarliestCooldown time.Time
+}
+
+// ClassifyCandidates 返回 candidateIDs 中每个已知账号在 modelID 下的可调度与不可调度集合（均为小写规范化 ID）。
+func (p *AccountPool) ClassifyCandidates(ctx context.Context, modelID string, candidateIDs map[string]struct{}) CandidateClassification {
+	excluded := p.scopeExcluded(ctx, modelID, nil)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	now := time.Now()
+	result := CandidateClassification{
+		Eligible: make(map[string]struct{}, len(candidateIDs)),
+		Blocked:  make(map[string]struct{}),
+	}
+	supportsOrUninitialized := func(entry *accountEntry) bool {
+		if modelID == "" || entry.Client == nil {
+			return entry.Client != nil
+		}
+		if len(entry.Client.Models()) == 0 {
+			return true
+		}
+		return entry.supportsModel(modelID)
+	}
+	for _, entry := range p.entries {
+		if entry.guest() {
+			continue
+		}
+		accKey := strings.ToLower(strings.TrimSpace(entry.AccountID))
+		if _, ok := candidateIDs[accKey]; !ok {
+			continue
+		}
+		_, scopeBlocked := excluded[entry.AccountID]
+		if scopeBlocked {
+			result.Blocked[accKey] = struct{}{}
+			continue
+		}
+		if entry.State == StateDisabled || entry.State == StateAuthRequired || entry.State == StateUnavailable || entry.Client == nil {
+			result.Blocked[accKey] = struct{}{}
+			continue
+		}
+		if !supportsOrUninitialized(entry) {
+			result.Blocked[accKey] = struct{}{}
+			continue
+		}
+		if until := p.blockedUntil(entry, now, modelID); !until.IsZero() {
+			result.Blocked[accKey] = struct{}{}
+			if result.EarliestCooldown.IsZero() || until.Before(result.EarliestCooldown) {
+				result.EarliestCooldown = until
+			}
+			continue
+		}
+		if entry.State == StateReady {
+			result.Eligible[accKey] = struct{}{}
+		}
+	}
+	return result
+}
+
 // PickCandidate 按池内同一套调度策略（空闲槽、localBusy、最大上下文窗口、模型冷却与用量耗尽）从 candidateIDs 中选择账号
 func (p *AccountPool) PickCandidate(ctx context.Context, modelID string, candidateIDs map[string]struct{}) (accountID string, earliestCooldown time.Time) {
+	return p.PickCandidateForSession(ctx, "", modelID, candidateIDs)
+}
+
+// PickCandidateForSession 在 PickCandidate 基础上支持按 sessionKey 保持多轮会话账号亲和；绑定账号可用时直接复用并续期，否则回落池内调度并更新绑定。
+func (p *AccountPool) PickCandidateForSession(ctx context.Context, sessionKey string, modelID string, candidateIDs map[string]struct{}) (accountID string, earliestCooldown time.Time) {
 	excluded := p.scopeExcluded(ctx, modelID, nil)
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -807,6 +874,7 @@ func (p *AccountPool) PickCandidate(ctx context.Context, modelID string, candida
 	}
 
 	now := time.Now()
+	p.cleanupSessions(now)
 	supportsOrUninitialized := func(entry *accountEntry) bool {
 		if modelID == "" || entry.Client == nil {
 			return entry.Client != nil
@@ -820,6 +888,15 @@ func (p *AccountPool) PickCandidate(ctx context.Context, modelID string, candida
 		_, skip := excluded[entry.AccountID]
 		return !skip && !entry.guest() && entry.Client != nil && entry.State == StateReady &&
 			p.blockedUntil(entry, now, modelID).IsZero() && supportsOrUninitialized(entry)
+	}
+	sessionKey = strings.TrimSpace(sessionKey)
+	if sessionKey != "" {
+		if binding, ok := p.sessions[sessionKey]; ok && now.Before(binding.ExpiresAt) {
+			if entry := p.entry(binding.AccountID); entry != nil && eligible(entry) {
+				p.sessions[sessionKey] = sessionBinding{AccountID: entry.AccountID, ExpiresAt: now.Add(p.sessionTTL)}
+				return entry.AccountID, time.Time{}
+			}
+		}
 	}
 	start := p.index
 	if p.strategy == FillFirst {
@@ -851,6 +928,9 @@ func (p *AccountPool) PickCandidate(ctx context.Context, modelID string, candida
 			entry := p.entries[idx]
 			if candidate(entry) && entry.Client.ContextWindow() == maxContextWindow {
 				p.index = idx + 1
+				if sessionKey != "" {
+					p.sessions[sessionKey] = sessionBinding{AccountID: entry.AccountID, ExpiresAt: now.Add(p.sessionTTL)}
+				}
 				return entry.AccountID, time.Time{}
 			}
 		}

@@ -28,7 +28,8 @@
 - **新会话零卡顿 · 首字延迟（TTFT）与流式稳定性深度优化**：
   - **对齐官网 WebChannel 分步发包与 BotGuard 绑定**：严格按官方 `ofs=0`（会话配置与 BotGuard 证明）待 200 ACK 后再发 `ofs=1`（用户提示词）的顺序发包，且按 `yFc` / `_.fxe` 契约计算空正文 `qh` 哈希与非分支空 `prqid`/`prsid`，彻底消除新会话偶发卡在 488 字节仅收 `noop` 心跳的问题；
   - **断流自动续传与后台轮询防死循环**：WebChannel 长轮询遇传输闪断时按最新 `AID` 指数退避自动重连续传，且仅在恢复流程结束后才发送 `TYPE=terminate`；普通 Chat 的 `hNvQHb` 恢复轮询内置停滞次数与总时长上限并在终态失败时立即退出，杜绝后台无限轮询；
-  - **思考档位路由变体与新版分步思考流实时解码**：按 `otAQ7b` 策略项解析各思考档位的 `routingVariantId` 并写入 `x-goog-ext-525001261-bin` 第 26 字段（`header[25]`），支持旧版 `candidate[37][0][0]` 与新版结构化分步思考 `candidate[37][1]` 实时流式解码；生成主机异步 HTTP/2 预热，`/v1/responses` 默认实时推送思考流。
+  - **思考档位路由变体与实时正文流式放行**：按 `otAQ7b` 策略项解析各思考档位的 `routingVariantId` 并写入 `x-goog-ext-525001261-bin` 第 26 字段（`header[25]`），支持旧版 `candidate[37][0][0]` 与新版结构化分步思考 `candidate[37][1]` 实时流式解码；挂载可选 `web_search` 与客户端函数工具（如 Codex Desktop）时解除整包正文缓冲，正常恢复 48/96 字节实时正文流（仅在强制要求搜索或早到 `EventCitations` 时缓冲）；生成主机异步 HTTP/2 预热，`/v1/responses` 默认实时推送思考流；
+  - **多账号会话亲和性完整打通**：`scheduler.pick` 在 CPA 宿主调度下通过 `ExcludeCandidates` 排除失效/冷却/受限账号并交由宿主内置 `SessionAffinitySelector` 按 `session_id` / `prompt_cache_key` 钉住同一账号（非宿主直连模式同步支持池内会话亲和），彻底避免长上下文多轮对话跨号轮询重喂。
 - **全功能 Google Gemini Web 模型与能力接入**：
   - **核心对话与推理模型**：支持 `gemini-default`、`gemini-helium`、`gemini-neon` / `gemini-4-neon`、`gemini-3.8-flash`、`gemini-3.5-flash-lite`、`gemini-4-carbon`、`gemini-4-argon`（自动跟踪官网模型改名、`google/` 与 `models/` 前缀兼容及自定义模型映射），支持常规对话三档思维链（`low` / `medium` / `high`）与 `-task` 模型控制。
   - **专属功能变体与多模态**：支持 `gemini-3.1-flash-image`（多图 `n=1..10` 绘图生成/编辑）、`gemini-gif` / `gemini-video-gif`（动图生成）、`gemini-video`（Veo 视频生成）、`gemini-music`（Lyria 音乐）、`gemini-canvas`、`gemini-deep-research`（深度研究与 MCP 进度推送）、`gemini-guided-learning` 以及语音 TTS/STT（`/v1/audio/*`）。
@@ -67,12 +68,12 @@ flowchart LR
 
 ### 方式二：从 GitHub Releases 下载预编译包
 1. 前往 [Releases](https://github.com/jianli9158/cpa-plugin-gemini-web2api/releases) 下载对应平台的压缩包：
-   - macOS Apple Silicon: `gemini-web2api_1.3.0_darwin_arm64.zip`
-   - macOS Intel: `gemini-web2api_1.3.0_darwin_amd64.zip`
-   - Linux x86_64: `gemini-web2api_1.3.0_linux_amd64.zip`
-   - Linux ARM64: `gemini-web2api_1.3.0_linux_arm64.zip`
-   - Windows x86_64: `gemini-web2api_1.3.0_windows_amd64.zip`
-   - Windows ARM64: `gemini-web2api_1.3.0_windows_arm64.zip`
+   - macOS Apple Silicon: `gemini-web2api_1.3.1_darwin_arm64.zip`
+   - macOS Intel: `gemini-web2api_1.3.1_darwin_amd64.zip`
+   - Linux x86_64: `gemini-web2api_1.3.1_linux_amd64.zip`
+   - Linux ARM64: `gemini-web2api_1.3.1_linux_arm64.zip`
+   - Windows x86_64: `gemini-web2api_1.3.1_windows_amd64.zip`
+   - Windows ARM64: `gemini-web2api_1.3.1_windows_arm64.zip`
 2. 解压出动态库文件（`gemini-web2api.dylib` / `gemini-web2api.so` / `gemini-web2api.dll`），放入 CLIProxyAPI 的插件目录：
    ```text
    plugins/<goos>/<goarch>/gemini-web2api.{dylib,so,dll}

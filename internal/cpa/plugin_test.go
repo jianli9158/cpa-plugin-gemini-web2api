@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"github.com/Mag1cFall/Gemini-Web2API/internal/balancer"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/cpa"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/gemini"
 	"github.com/Mag1cFall/Gemini-Web2API/internal/pluginabi"
@@ -46,7 +47,7 @@ func TestPluginLifecycleAndCapabilities(t *testing.T) {
 	if !strings.Contains(string(regJSON), `"Name":"gemini-web2api"`) {
 		t.Fatalf("unexpected registration metadata: %s", string(regJSON))
 	}
-	if !strings.Contains(string(regJSON), `"Version":"1.3.0"`) ||
+	if !strings.Contains(string(regJSON), `"Version":"1.3.1"`) ||
 		!strings.Contains(string(regJSON), `"client_profile"`) ||
 		!strings.Contains(string(regJSON), `"resident_worker"`) ||
 		!strings.Contains(string(regJSON), `"warm_workers"`) ||
@@ -58,7 +59,7 @@ func TestPluginLifecycleAndCapabilities(t *testing.T) {
 		!strings.Contains(string(regJSON), `"login_browser"`) ||
 		!strings.Contains(string(regJSON), `"camoufox_path"`) ||
 		!strings.Contains(string(regJSON), `"chrome_path"`) {
-		t.Fatalf("expected version 1.3.0 and resident/browser config fields: %s", string(regJSON))
+		t.Fatalf("expected version 1.3.1 and resident/browser config fields: %s", string(regJSON))
 	}
 	if !strings.Contains(string(regJSON), `"executor":true`) || !strings.Contains(string(regJSON), `"auth_provider":true`) {
 		t.Fatalf("missing expected capabilities: %s", string(regJSON))
@@ -1554,6 +1555,140 @@ func TestParseResidentWorkerConfig(t *testing.T) {
 	}
 	if offCfg.ResidentWorker != "off" || offCfg.ResidentBrowser || offCfg.WarmWorkers != 0 {
 		t.Fatalf("expected resident_worker=off warm=0, got mode=%q legacy=%v warm=%d", offCfg.ResidentWorker, offCfg.ResidentBrowser, offCfg.WarmWorkers)
+	}
+}
+
+func TestSchedulerPickHostDispatchedSessionAffinityAndExclusions(t *testing.T) {
+	tmpDir := t.TempDir()
+	p := cpa.NewPlugin(nil)
+	defer func() {
+		_, _ = p.HandleMethod(pluginabi.MethodPluginShutdown, nil)
+	}()
+
+	cfgYAML := []byte(
+		"data_dir: " + filepath.ToSlash(tmpDir) + "\n" +
+			"auto_start: false\n" +
+			"guest_enabled: false\n" +
+			"resident_worker: off\n" +
+			"routing_strategy: round-robin\n" +
+			"model_accounts: gemini-4-neon:acc1@example.com|acc2@example.com\n",
+	)
+	regReq, _ := json.Marshal(map[string]any{
+		"config_yaml":    cfgYAML,
+		"schema_version": pluginabi.SchemaVersion,
+	})
+	if _, err := p.HandleMethod(pluginabi.MethodPluginRegister, regReq); err != nil {
+		t.Fatalf("plugin.register failed: %v", err)
+	}
+	rt, err := p.Runtime()
+	if err != nil {
+		t.Fatalf("Runtime failed: %v", err)
+	}
+	for _, id := range []string{"acc1@example.com", "acc2@example.com", "acc3@example.com"} {
+		cl, cErr := gemini.NewClient(gemini.AccountSource{ID: id, Concurrency: 2}, "", false)
+		if cErr != nil {
+			t.Fatal(cErr)
+		}
+		rt.Pool.Register(id, balancer.AccountInfo{Source: "cookie"}, false)
+		rt.Pool.SetClient(id, cl)
+		rt.Pool.MarkReady(id)
+	}
+	// Mark acc2 auth_required so it must be excluded from host selection.
+	rt.Pool.MarkFailed("acc2@example.com", gemini.ErrSignedOut)
+
+	candidates := []pluginapi.SchedulerAuthCandidate{
+		{ID: "auth-acc1", Provider: "gemini-web2api", Status: "active", Attributes: map[string]string{"provider": "gemini-web2api", "account_id": "acc1@example.com"}},
+		{ID: "auth-acc2", Provider: "gemini-web2api", Status: "active", Attributes: map[string]string{"provider": "gemini-web2api", "account_id": "acc2@example.com"}},
+		{ID: "auth-acc3", Provider: "gemini-web2api", Status: "active", Attributes: map[string]string{"provider": "gemini-web2api", "account_id": "acc3@example.com"}},
+	}
+
+	// 1. Host-dispatched (with selection_id): defers to host SessionAffinitySelector (Handled=false)
+	//    while excluding auth_required acc2 and model_accounts-disallowed acc3.
+	hostReq, _ := json.Marshal(pluginapi.SchedulerPickRequest{
+		Provider:   "gemini-web2api",
+		Providers:  []string{"gemini-web2api"},
+		Model:      "gemini-4-neon",
+		Candidates: candidates,
+		Options: pluginapi.SchedulerOptions{
+			Metadata: map[string]any{pluginapi.SelectionIDMetadataKey: "sel-host-1"},
+		},
+	})
+	res, err := p.HandleMethod(pluginabi.MethodSchedulerPick, hostReq)
+	if err != nil {
+		t.Fatalf("host-dispatched scheduler.pick failed: %v", err)
+	}
+	resp := res.(pluginapi.SchedulerPickResponse)
+	if resp.Handled || resp.Reject {
+		t.Fatalf("expected Handled=false deferring to host SessionAffinitySelector, got %+v", resp)
+	}
+	excluded := strings.Join(resp.ExcludeCandidates, ",")
+	if !strings.Contains(excluded, "auth-acc2") || !strings.Contains(excluded, "auth-acc3") || strings.Contains(excluded, "auth-acc1") {
+		t.Fatalf("expected auth-acc2 (auth_required) and auth-acc3 (model_accounts) excluded while keeping auth-acc1, got %v", resp.ExcludeCandidates)
+	}
+
+	// 2. When the last eligible account cools down, single-provider host-dispatched rejects with HTTP 429 + Retry-After,
+	//    while multi-provider host-dispatched returns Handled=false excluding all gemini-web2api candidates.
+	rt.Pool.ReportFailure("acc1@example.com", "gemini-4-neon", &gemini.ProtocolError{HTTPStatus: 429, Message: "quota", Retryable: true})
+
+	resCool, err := p.HandleMethod(pluginabi.MethodSchedulerPick, hostReq)
+	if err != nil {
+		t.Fatalf("cooldown scheduler.pick failed: %v", err)
+	}
+	coolResp := resCool.(pluginapi.SchedulerPickResponse)
+	if !coolResp.Handled || !coolResp.Reject || coolResp.RejectCode != "rate_limit_exceeded" || coolResp.RejectHTTPStatus != 429 || coolResp.RejectRetryAfterSeconds <= 0 {
+		t.Fatalf("expected 429 rate_limit_exceeded rejection when all eligible accounts cool down, got %+v", coolResp)
+	}
+
+	multiReq, _ := json.Marshal(pluginapi.SchedulerPickRequest{
+		Provider:   "gemini-web2api",
+		Providers:  []string{"gemini-web2api", "antigravity"},
+		Model:      "gemini-4-neon",
+		Candidates: candidates,
+		Options: pluginapi.SchedulerOptions{
+			Metadata: map[string]any{pluginapi.SelectionIDMetadataKey: "sel-host-2"},
+		},
+	})
+	resMulti, err := p.HandleMethod(pluginabi.MethodSchedulerPick, multiReq)
+	if err != nil {
+		t.Fatalf("multi-provider cooldown scheduler.pick failed: %v", err)
+	}
+	multiResp := resMulti.(pluginapi.SchedulerPickResponse)
+	if multiResp.Handled || multiResp.Reject || len(multiResp.ExcludeCandidates) != 3 {
+		t.Fatalf("expected multi-provider cooldown to defer with all 3 gemini candidates excluded, got %+v", multiResp)
+	}
+
+	// 3. Non-host-dispatched (direct/legacy) honors session_id affinity across consecutive calls under round-robin.
+	rt.Pool.ReportSuccess("acc1@example.com", "gemini-4-neon")
+	rt.Pool.MarkReady("acc2@example.com")
+	pickWithSession := func(sid string) string {
+		t.Helper()
+		raw, _ := json.Marshal(pluginapi.SchedulerPickRequest{
+			Provider:   "gemini-web2api",
+			Model:      "gemini-4-neon",
+			Candidates: candidates[:2],
+			Options: pluginapi.SchedulerOptions{
+				Headers: map[string][]string{"Session_id": {sid}},
+			},
+		})
+		r, rErr := p.HandleMethod(pluginabi.MethodSchedulerPick, raw)
+		if rErr != nil {
+			t.Fatalf("scheduler.pick(%s) failed: %v", sid, rErr)
+		}
+		sr := r.(pluginapi.SchedulerPickResponse)
+		if !sr.Handled || sr.Reject || sr.AuthID == "" {
+			t.Fatalf("unexpected direct scheduler.pick(%s) response: %+v", sid, sr)
+		}
+		return sr.AuthID
+	}
+	first := pickWithSession("codex-sess-A")
+	for i := 0; i < 3; i++ {
+		if got := pickWithSession("codex-sess-A"); got != first {
+			t.Fatalf("expected session codex-sess-A pinned to %s on turn %d, got %s", first, i+2, got)
+		}
+	}
+	other := pickWithSession("codex-sess-B")
+	if other == first {
+		t.Fatalf("expected distinct session codex-sess-B to round-robin to other account, still got %s", other)
 	}
 }
 

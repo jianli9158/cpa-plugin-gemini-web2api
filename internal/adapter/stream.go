@@ -123,7 +123,8 @@ type streamProjection struct {
 
 func newStreamProjection(bridge ToolBridge, includeThought bool) *streamProjection {
 	disallowHostedTools := bridge.disallowsHostedTools()
-	holdAll := len(bridge.JSONSchema) > 0 || len(bridge.Enum) > 0 || bridge.WebSearch || bridge.RequireImageGeneration || bridge.RequireCodeExecution || bridge.RequireHostedTool || disallowHostedTools || fakeStream.Load()
+	// 仅在强制要求搜索（RequireWebSearch）时整包缓冲正文；客户端仅声明可选 web_search（如 Codex Desktop 默认挂载）时放行 48/96B 实时正文流，待上游真正推送 EventCitations 再按需收口
+	holdAll := len(bridge.JSONSchema) > 0 || len(bridge.Enum) > 0 || bridge.RequireWebSearch || bridge.RequireImageGeneration || bridge.RequireCodeExecution || bridge.RequireHostedTool || disallowHostedTools || fakeStream.Load()
 	return &streamProjection{
 		bridge:         bridge,
 		bufferText:     len(bridge.Definitions) > 0 || holdAll,
@@ -155,7 +156,7 @@ func (p *streamProjection) project(event gemini.Event, emit func(gemini.Event) e
 	if event.Candidate != 0 {
 		return nil
 	}
-	if event.Kind == gemini.EventCode || event.Kind == gemini.EventMedia || event.Kind == gemini.EventMCPTool {
+	if event.Kind == gemini.EventCode || event.Kind == gemini.EventMedia || event.Kind == gemini.EventMCPTool || (event.Kind == gemini.EventCitations && p.bridge.WebSearch) {
 		p.bufferText = true
 		p.gateCalls = false
 		return nil

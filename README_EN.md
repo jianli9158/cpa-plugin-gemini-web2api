@@ -28,7 +28,8 @@
 - **Zero-Stall New Sessions · Low-TTFT & Streaming Reliability**:
   - **Official WebChannel Split-Send & Exact BotGuard Binding**: Sends `ofs=0` (session config + BotGuard) and waits for HTTP 200 ACK before sending `ofs=1` (user prompt), while computing `qh = sha256(inner[0][0] + salt)` and clearing non-branching `prqid`/`prsid` per `yFc` / `_.fxe` rules—eliminating 488-byte `noop`-heartbeat new-session stalls.
   - **AID Auto-Resume & Bounded Turn Recovery**: Automatically resumes interrupted WebChannel streams using the latest `AID` without premature `TYPE=terminate`, and bounds `hNvQHb` recovery polling by stagnant-poll count, hard wall-clock ceiling, and terminal failure phases to eliminate background infinite polling.
-  - **Per-Level `routingVariantId` & Multi-Step Thought Streaming**: Writes per-thinking-level `routingVariantId` into `x-goog-ext-525001261-bin` field 26 (`header[25]`), decodes both legacy `candidate[37][0][0]` and structured `candidate[37][1]` thoughts live, pre-warms generation hosts asynchronously via HTTP/2 `OPTIONS`, and streams `/v1/responses` reasoning summaries by default.
+  - **Per-Level `routingVariantId`, Multi-Step Thoughts & Optional `web_search` Live Streaming**: Writes per-thinking-level `routingVariantId` into `x-goog-ext-525001261-bin` field 26 (`header[25]`), decodes both legacy `candidate[37][0][0]` and structured `candidate[37][1]` thoughts live, unlocks 48/96-byte live body streaming when optional `web_search` is mounted alongside client tools (such as Codex Desktop, holding only on `RequireWebSearch` or early `EventCitations`), pre-warms generation hosts asynchronously via HTTP/2 `OPTIONS`, and streams `/v1/responses` reasoning summaries by default.
+  - **Native CPA Session Affinity Pinning**: Under host-dispatched `scheduler.pick`, filters out `auth_required`, cooling, disabled, and `model_accounts`-excluded candidates via `ExcludeCandidates` and defers (`Handled: false`) to CPA Host's built-in `SessionAffinitySelector` so multi-turn `session_id` / `prompt_cache_key` sessions stay pinned to a single healthy account (with fallback pool-level affinity for direct/legacy callers).
 - **Full Google Gemini Web Model & Feature Coverage**:
   - Core chat & reasoning models (`gemini-default`, `gemini-helium`, `gemini-neon` / `gemini-4-neon`, `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-4-carbon`, `gemini-4-argon`), 3-tier Thinking Levels (`low` / `medium` / `high`), `-task` variants, multimodal image/GIF/video/music/Canvas/Deep Research/Guided Learning/TTS/STT, Interactions API, Context Caching, Responses API, and MCP endpoint.
 - **Persistent Per-Account Camoufox Profiles + Ephemeral Chrome Fallback**:
@@ -65,12 +66,12 @@ Open the CLIProxyAPI Management Center (or EasyCLIProxyAPI desktop app), navigat
 
 ### Option 2: Download Prebuilt Binary from GitHub Releases
 1. Download the archive for your platform from [Releases](https://github.com/jianli9158/cpa-plugin-gemini-web2api/releases):
-   - macOS Apple Silicon: `gemini-web2api_1.3.0_darwin_arm64.zip`
-   - macOS Intel: `gemini-web2api_1.3.0_darwin_amd64.zip`
-   - Linux x86_64: `gemini-web2api_1.3.0_linux_amd64.zip`
-   - Linux ARM64: `gemini-web2api_1.3.0_linux_arm64.zip`
-   - Windows x86_64: `gemini-web2api_1.3.0_windows_amd64.zip`
-   - Windows ARM64: `gemini-web2api_1.3.0_windows_arm64.zip`
+   - macOS Apple Silicon: `gemini-web2api_1.3.1_darwin_arm64.zip`
+   - macOS Intel: `gemini-web2api_1.3.1_darwin_amd64.zip`
+   - Linux x86_64: `gemini-web2api_1.3.1_linux_amd64.zip`
+   - Linux ARM64: `gemini-web2api_1.3.1_linux_arm64.zip`
+   - Windows x86_64: `gemini-web2api_1.3.1_windows_amd64.zip`
+   - Windows ARM64: `gemini-web2api_1.3.1_windows_arm64.zip`
 2. Extract the dynamic library (`gemini-web2api.dylib` / `gemini-web2api.so` / `gemini-web2api.dll`) into CLIProxyAPI's plugin directory:
    ```text
    plugins/<goos>/<goarch>/gemini-web2api.{dylib,so,dll}

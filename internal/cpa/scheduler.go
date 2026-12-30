@@ -3,6 +3,9 @@ package cpa
 import (
 	"encoding/json"
 	"fmt"
+	"math"
+	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,23 +42,39 @@ func (p *Plugin) handleSchedulerPick(raw []byte) (any, error) {
 
 	// Only handle scheduling when candidates belong to gemini-web2api.
 	geminiWebCandidates := make([]pluginapi.SchedulerAuthCandidate, 0, len(req.Candidates))
+	allGeminiAuthIDs := make([]string, 0, len(req.Candidates))
+	seenAuthIDs := make(map[string]struct{}, len(req.Candidates))
 	for _, cand := range req.Candidates {
 		if isGeminiWebProvider(cand.Provider) || isGeminiWebCandidate(cand) {
 			geminiWebCandidates = append(geminiWebCandidates, cand)
+			if id := strings.TrimSpace(cand.ID); id != "" {
+				if _, dup := seenAuthIDs[id]; !dup {
+					seenAuthIDs[id] = struct{}{}
+					allGeminiAuthIDs = append(allGeminiAuthIDs, id)
+				}
+			}
 		}
 	}
 	if len(geminiWebCandidates) == 0 {
 		return pluginapi.SchedulerPickResponse{Handled: false}, nil
 	}
+	hasOtherProvider := len(geminiWebCandidates) < len(req.Candidates) || slices.ContainsFunc(req.Providers, func(provider string) bool {
+		provider = strings.TrimSpace(provider)
+		return provider != "" && !isGeminiWebProvider(provider)
+	})
 	if p.serviceStopped.Load() {
-		if len(geminiWebCandidates) < len(req.Candidates) {
-			return pluginapi.SchedulerPickResponse{Handled: false}, nil
+		if hasOtherProvider {
+			return pluginapi.SchedulerPickResponse{
+				Handled:           false,
+				ExcludeCandidates: allGeminiAuthIDs,
+			}, nil
 		}
 		return pluginapi.SchedulerPickResponse{
-			Handled:      true,
-			Reject:       true,
-			RejectCode:   "service_stopped",
-			RejectReason: "gemini-web2api service is stopped",
+			Handled:          true,
+			Reject:           true,
+			RejectCode:       "service_stopped",
+			RejectHTTPStatus: http.StatusServiceUnavailable,
+			RejectReason:     "gemini-web2api service is stopped",
 		}, nil
 	}
 
@@ -72,27 +91,113 @@ func (p *Plugin) handleSchedulerPick(raw []byte) (any, error) {
 	cleanModel = gemini.CanonicalModelID(config.MapModel(cleanModel))
 
 	candidateByAccount := make(map[string]string, len(geminiWebCandidates))
+	accountByAuthID := make(map[string]string, len(geminiWebCandidates))
+	ineligibleAuthIDs := make(map[string]struct{})
 	candidateIDs := make(map[string]struct{}, len(geminiWebCandidates))
 	var poolFallbackCandidateID string
 	for _, cand := range geminiWebCandidates {
+		candID := strings.TrimSpace(cand.ID)
 		if strings.EqualFold(cand.Status, "disabled") || strings.EqualFold(cand.Status, "unavailable") {
+			if candID != "" {
+				ineligibleAuthIDs[candID] = struct{}{}
+			}
 			continue
 		}
-		accID := extractAccountIDFromAuth(nil, cand.Metadata, cand.Attributes)
-		if accID == "" && strings.Contains(cand.ID, "@") {
-			accID = strings.ToLower(strings.TrimSpace(cand.ID))
+		accID := strings.ToLower(strings.TrimSpace(extractAccountIDFromAuth(nil, cand.Metadata, cand.Attributes)))
+		if accID == "" && strings.Contains(candID, "@") {
+			accID = strings.ToLower(candID)
 		}
 		if accID != "" {
-			candidateByAccount[accID] = cand.ID
+			if candID != "" {
+				candidateByAccount[accID] = candID
+				accountByAuthID[candID] = accID
+			}
 			candidateIDs[accID] = struct{}{}
 		} else if poolFallbackCandidateID == "" {
-			poolFallbackCandidateID = cand.ID
+			poolFallbackCandidateID = candID
 		}
 	}
 
 	now := time.Now()
 	baseCtx := p.baseContext()
-	pickedAccountID, earliestCooldown := rt.Pool.PickCandidate(baseCtx, cleanModel, candidateIDs)
+	hostDispatched := false
+	if req.Options.Metadata != nil {
+		if selID, ok := req.Options.Metadata[pluginapi.SelectionIDMetadataKey].(string); ok && strings.TrimSpace(selID) != "" {
+			hostDispatched = true
+		}
+	}
+
+	// 当由 CPA 宿主原生调度发起（携带 selection_id）时，按池内健康/冷却/模型权限过滤出不可用账号填入 ExcludeCandidates，
+	// 并返回 Handled: false 交由宿主内置 priority + SessionAffinitySelector 完成按 session_id / prompt_cache_key 钉号，
+	// 避免插件强行轮询覆盖宿主的会话亲和性绑定。
+	if hostDispatched && len(candidateIDs) > 0 {
+		cls := rt.Pool.ClassifyCandidates(baseCtx, cleanModel, candidateIDs)
+		blockedAuthIDs := make([]string, 0, len(ineligibleAuthIDs)+len(cls.Blocked))
+		for _, candID := range allGeminiAuthIDs {
+			if _, bad := ineligibleAuthIDs[candID]; bad {
+				blockedAuthIDs = append(blockedAuthIDs, candID)
+				continue
+			}
+			if accID, ok := accountByAuthID[candID]; ok {
+				if _, blocked := cls.Blocked[accID]; blocked {
+					blockedAuthIDs = append(blockedAuthIDs, candID)
+				}
+			}
+		}
+		eligibleCount := 0
+		for _, candID := range allGeminiAuthIDs {
+			if _, bad := ineligibleAuthIDs[candID]; bad {
+				continue
+			}
+			if accID, ok := accountByAuthID[candID]; ok {
+				if _, blocked := cls.Blocked[accID]; !blocked {
+					eligibleCount++
+				}
+			}
+		}
+		if len(cls.Eligible) > 0 || (eligibleCount > 0 && cls.EarliestCooldown.IsZero()) {
+			return pluginapi.SchedulerPickResponse{
+				Handled:           false,
+				ExcludeCandidates: blockedAuthIDs,
+			}, nil
+		}
+		retryAt := rt.Pool.RetryAfter(baseCtx, cleanModel)
+		if retryAt.IsZero() {
+			retryAt = cls.EarliestCooldown
+		}
+		if !retryAt.IsZero() && now.Before(retryAt) {
+			if hasOtherProvider {
+				return pluginapi.SchedulerPickResponse{
+					Handled:           false,
+					ExcludeCandidates: allGeminiAuthIDs,
+				}, nil
+			}
+			retryAfterSec := max(1, int(math.Ceil(time.Until(retryAt).Seconds())))
+			return pluginapi.SchedulerPickResponse{
+				Handled:                 true,
+				Reject:                  true,
+				RejectCode:              "rate_limit_exceeded",
+				RejectHTTPStatus:        http.StatusTooManyRequests,
+				RejectRetryAfterSeconds: retryAfterSec,
+				RejectReason:            fmt.Sprintf("all Gemini Web accounts for model %s are cooling down until %s", cleanModel, retryAt.Format(time.RFC3339)),
+			}, nil
+		}
+		if len(blockedAuthIDs) > 0 && len(blockedAuthIDs) < len(allGeminiAuthIDs) {
+			return pluginapi.SchedulerPickResponse{
+				Handled:           false,
+				ExcludeCandidates: blockedAuthIDs,
+			}, nil
+		}
+		if hasOtherProvider {
+			return pluginapi.SchedulerPickResponse{
+				Handled:           false,
+				ExcludeCandidates: allGeminiAuthIDs,
+			}, nil
+		}
+	}
+
+	sessionAffinityKey := extractSchedulerSessionKey(req.Options)
+	pickedAccountID, earliestCooldown := rt.Pool.PickCandidateForSession(baseCtx, sessionAffinityKey, cleanModel, candidateIDs)
 	bestAuthID := ""
 	if pickedAccountID != "" {
 		bestAuthID = candidateByAccount[strings.ToLower(strings.TrimSpace(pickedAccountID))]
@@ -118,11 +223,20 @@ func (p *Plugin) handleSchedulerPick(raw []byte) (any, error) {
 		retryAt = earliestCooldown
 	}
 	if !retryAt.IsZero() && now.Before(retryAt) {
+		if hasOtherProvider {
+			return pluginapi.SchedulerPickResponse{
+				Handled:           false,
+				ExcludeCandidates: allGeminiAuthIDs,
+			}, nil
+		}
+		retryAfterSec := max(1, int(math.Ceil(time.Until(retryAt).Seconds())))
 		return pluginapi.SchedulerPickResponse{
-			Handled:      true,
-			Reject:       true,
-			RejectCode:   "rate_limit_exceeded",
-			RejectReason: fmt.Sprintf("all Gemini Web accounts for model %s are cooling down until %s", cleanModel, retryAt.Format(time.RFC3339)),
+			Handled:                 true,
+			Reject:                  true,
+			RejectCode:              "rate_limit_exceeded",
+			RejectHTTPStatus:        http.StatusTooManyRequests,
+			RejectRetryAfterSeconds: retryAfterSec,
+			RejectReason:            fmt.Sprintf("all Gemini Web accounts for model %s are cooling down until %s", cleanModel, retryAt.Format(time.RFC3339)),
 		}, nil
 	}
 
@@ -130,6 +244,31 @@ func (p *Plugin) handleSchedulerPick(raw []byte) (any, error) {
 		Handled:         true,
 		DelegateBuiltin: pluginapi.SchedulerBuiltinRoundRobin,
 	}, nil
+}
+
+// extractSchedulerSessionKey 从 scheduler.pick 的 Headers 或 Metadata 提取客户端会话亲和键（供非 hostDispatched 路径复用同一账号）。
+func extractSchedulerSessionKey(opts pluginapi.SchedulerOptions) string {
+	for _, key := range []string{"session_id", "prompt_cache_key", "conversation_id"} {
+		if opts.Metadata != nil {
+			if raw, ok := opts.Metadata[key].(string); ok {
+				if trimmed := strings.TrimSpace(raw); trimmed != "" {
+					return "sched_" + trimmed
+				}
+			}
+		}
+	}
+	for _, headerName := range []string{"Session_id", "session_id", "X-Session-Id", "X-Conversation-ID"} {
+		for k, vals := range opts.Headers {
+			if strings.EqualFold(k, headerName) {
+				for _, v := range vals {
+					if trimmed := strings.TrimSpace(v); trimmed != "" {
+						return "sched_" + trimmed
+					}
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func isGeminiWebCandidate(cand pluginapi.SchedulerAuthCandidate) bool {
