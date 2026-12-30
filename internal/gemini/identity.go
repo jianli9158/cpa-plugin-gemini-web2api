@@ -54,6 +54,16 @@ func DesktopChromiumMajor() int {
 	return desktopChromiumMajor
 }
 
+// DesktopUserAgent 返回 Windows Gemini 官方桌面客户端的完整 User-Agent 字符串
+func DesktopUserAgent() string {
+	return desktopUserAgent
+}
+
+// DesktopChromiumVersion 返回 Windows Gemini 桌面客户端绑定的完整 Chromium 版本号
+func DesktopChromiumVersion() string {
+	return desktopChromiumVersion
+}
+
 // chromeBuild 是版本池中一个 Windows x64 Chrome 稳定版构建的请求身份，取值来自该构建的官网现场
 type chromeBuild struct {
 	major int

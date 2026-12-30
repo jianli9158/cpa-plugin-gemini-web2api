@@ -347,6 +347,7 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 				"fallback_reason":     res.FallbackReason,
 				"fingerprint_applied": res.FingerprintApplied,
 				"fingerprint_reused":  res.FingerprintReused,
+				"profile_reused":      res.ProfileReused,
 			},
 		}), nil
 
@@ -402,6 +403,7 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 				"fallback_reason":     res.FallbackReason,
 				"fingerprint_applied": res.FingerprintApplied,
 				"fingerprint_reused":  res.FingerprintReused,
+				"profile_reused":      res.ProfileReused,
 			},
 		}), nil
 
@@ -699,14 +701,21 @@ func (p *Plugin) buildStatusManagementResponse(rt *app.PluginRuntime) pluginapi.
 
 	pluginCfg := p.Config()
 	appCfg := p.AppConfig()
+	residentStatus := rt.Accounts.ResidentStatus()
 	return jsonManagementResponse(http.StatusOK, map[string]any{
 		"status": map[string]any{
-			"state":            stateStr,
-			"running":          !isStopped,
-			"ready":            poolStatus.Ready() && !isStopped,
-			"guest_state":      guestState,
-			"routing_strategy": appCfg.RoutingStrategy,
-			"client_profile":   appCfg.ClientProfile,
+			"state":                    stateStr,
+			"running":                  !isStopped,
+			"ready":                    poolStatus.Ready() && !isStopped,
+			"guest_state":              guestState,
+			"routing_strategy":         appCfg.RoutingStrategy,
+			"client_profile":           appCfg.ClientProfile,
+			"resident_worker":          appCfg.ResidentWorker,
+			"warm_workers":             appCfg.WarmWorkers,
+			"max_active_workers":       appCfg.MaxActiveWorkers,
+			"warm_startup_concurrency": appCfg.WarmStartupConcurrency,
+			"waa_shards":               appCfg.WAAShards,
+			"resident_browser":         appCfg.ResidentBrowser,
 			"accounts": map[string]any{
 				"total":         poolStatus.Total,
 				"ready":         poolStatus.Available,
@@ -718,11 +727,11 @@ func (p *Plugin) buildStatusManagementResponse(rt *app.PluginRuntime) pluginapi.
 				"disabled":      poolStatus.Disabled,
 			},
 		},
-		"accounts":         accounts,
-		"guest":            poolStatus.Guest,
-		"cooldowns":        cooldowns,
-		"active_requests":  logging.ActiveRequests(),
-		"models_count":     len(models),
+		"accounts":           accounts,
+		"guest":              poolStatus.Guest,
+		"cooldowns":          cooldowns,
+		"active_requests":    logging.ActiveRequests(),
+		"models_count":       len(models),
 		"data_dir":           pluginCfg.DataDir,
 		"accounts_dir":       pluginCfg.AccountsDir,
 		"camoufox_available": browserStatus.CamoufoxAvailable,
@@ -731,6 +740,7 @@ func (p *Plugin) buildStatusManagementResponse(rt *app.PluginRuntime) pluginapi.
 		"chrome_available":   browserStatus.ChromeAvailable,
 		"chrome_binary":      browserStatus.ChromeBinary,
 		"browser":            browserStatus,
+		"resident":           residentStatus,
 	})
 }
 

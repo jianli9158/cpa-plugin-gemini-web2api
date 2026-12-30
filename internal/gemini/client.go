@@ -86,6 +86,9 @@ type Client struct {
 	cookieVersion atomic.Uint64
 	// telemetry 管理页面统计上报与界面事件会话状态
 	telemetry *telemetryState
+	// resident 为可选的常驻模拟客户端会话（独立 BrowserContext + waa-pa 实时签发 + 原生浏览器传输）
+	residentMu sync.RWMutex
+	resident   ResidentRuntime
 }
 
 // ChromeVersion 返回客户端生命周期内绑定的 Chrome 主版本
@@ -692,8 +695,33 @@ func (c *Client) stream(ctx context.Context, request GenerateRequest, emit func(
 		payloadReq.Prompt = inputPrompt
 	}
 	src := c.requestSource()
-	// 官网 _.fxe 在未附加 BotGuard 签名（inner[3]）时将 botguardResponse 与 botguardSalt（inner[4]）同时置空
-	inner := buildGeneratePayloadWithSource(payloadReq, bootstrap.Language, bootstrap.Preferences, streamRequestID, "", temporaryChat, model.Mode != previousMode, src)
+	var bgResponse, bgSalt string
+	if res := c.Resident(); res != nil && !c.guest {
+		convSnap := ConversationSnapshot{}
+		if request.Conversation != nil {
+			convSnap = request.Conversation.Snapshot()
+		}
+		// 官网 yFc + _.fxe：processSession 模式下 inner[0][0] 仅在 researchConfirm 或 CustomAppID 时携带正文，其余为空串；
+		// qh = sha256(promptText + salt) 必须与 inner[0][0] 严格一致，且非分支续聊（!request.Branch）时 prqid/prsid 必须置空。
+		bgPrompt := ""
+		if payloadReq.researchConfirm || payloadReq.CustomAppID != "" {
+			bgPrompt = inputPrompt
+		}
+		bgPRQID, bgPRSID := "", ""
+		if request.Branch && convSnap.CID != "" {
+			bgPRQID, bgPRSID = convSnap.RID, convSnap.RCID
+		}
+		bgCtx, bgCancel := context.WithTimeout(ctx, 15*time.Second)
+		tok, bgErr := res.SignBotGuard(bgCtx, bgPrompt, convSnap.CID, bgPRQID, bgPRSID)
+		bgCancel()
+		if bgErr == nil && tok.Response != "" && tok.Salt != "" {
+			bgResponse, bgSalt = tok.Response, tok.Salt
+		} else if bgErr != nil && ctx.Err() == nil {
+			logging.Debug(c.accountID, "常驻运行时 BotGuard 签发跳过，回退无令牌模式", "原因", bgErr)
+		}
+	}
+	// 官网 _.fxe 要求 botguardResponse（inner[3]）与 botguardSalt（inner[4]）严格成对出现
+	inner := buildGeneratePayloadWithBotGuard(payloadReq, bootstrap.Language, bootstrap.Preferences, streamRequestID, bgResponse, bgSalt, temporaryChat, model.Mode != previousMode, src)
 	streamCtx, stopWatch := watchStreamIdle(ctx)
 	defer stopWatch()
 	chatMode := any(0)
@@ -771,10 +799,16 @@ func (c *Client) stream(ctx context.Context, request GenerateRequest, emit func(
 		if taskTermsDone != nil {
 			defer close(taskTermsDone)
 		}
+		// 对齐官网 WebChannel 顺序：先发 ofs=0（会话配置与 BotGuard），待服务端 200 ACK 后再发 ofs=1（用户输入），
+		// 避免单次 count=2 合并包在后端初始化竞争时偶发丢失 req1 导致流停在 488 字节仅收 noop 心跳。
 		err := session.send(streamCtx,
 			[]any{[]any{[]any{src, model.Hash, bootstrap.Language, streamRequestID}, 0, nil, nil, nil, nil, nil, []any{nil, nil, nil, nil, []any{inner, nil, nil, 1}}}},
-			[]any{nil, []any{1, nil, nil, nil, nil, nil, nil, nil, []any{inputPrompt}}},
 		)
+		if err == nil {
+			err = session.send(streamCtx,
+				[]any{nil, []any{1, nil, nil, nil, nil, nil, nil, nil, []any{inputPrompt}}},
+			)
+		}
 		if err == nil {
 			c.emitTurnSendTelemetry(bootstrap, model, sendAt)
 		}
@@ -885,16 +919,25 @@ func (c *Client) stream(ctx context.Context, request GenerateRequest, emit func(
 		go c.cancelGeneration(session, bootstrap, snapshot.CID, snapshot.RID, decoder.metadata.ControlToken, model, request.ThinkingLevel)
 		return ctx.Err()
 	}
-	go session.close()
 	if request.researchPlan != nil {
 		*request.researchPlan = decoder.researchConfirm
 	}
-	if err == nil && decoder.background && !request.researchConfirm {
-		err = c.awaitTurn(ctx, decodeState, nil, model, request.ThinkingLevel, pollProgress, request.researchPlan, guard.Emit)
-	}
+	longBackground := model.Feature == FeatureVideo || model.Feature == FeatureDeepResearch || model.Feature == FeatureTask || request.researchPlan != nil
+	willRecoverInterrupted := false
 	if snapshot := decodeState.Snapshot(); streamInterrupted(err) && !temporaryChat && !c.guest && !request.researchConfirm && snapshot.CID != "" && snapshot.RID != next.RID {
+		willRecoverInterrupted = true
+	}
+	// 流中断且准备进入 hNvQHb 恢复时，严禁提前发送 session.close()（channelEndMessage + terminate），防止误杀仍在后台生成的轮次
+	if !willRecoverInterrupted {
+		go session.close()
+	}
+	if err == nil && decoder.background && !request.researchConfirm {
+		err = c.awaitTurn(ctx, decodeState, nil, model, request.ThinkingLevel, longBackground, pollProgress, request.researchPlan, guard.Emit)
+	}
+	if willRecoverInterrupted {
 		trace.Stage("生成流中断，读取会话取回回答", "原因", err)
-		recovered := c.awaitTurn(ctx, decodeState, decoder, model, request.ThinkingLevel, pollProgress, request.researchPlan, guard.Emit)
+		recovered := c.awaitTurn(ctx, decodeState, decoder, model, request.ThinkingLevel, longBackground, pollProgress, request.researchPlan, guard.Emit)
+		go session.terminate()
 		var decodedErr *turnDecodedError
 		switch {
 		case recovered == nil || ctx.Err() != nil:

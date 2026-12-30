@@ -294,7 +294,7 @@ func TestDesktopClientProfileProtocolAndTerms(t *testing.T) {
 		}
 		if u.Hostname() == "geminiweb-pa.clients6.google.com" && r.Method == http.MethodPost && !u.Query().Has("CVER") && u.Query().Get("TYPE") != "terminate" {
 			form, _ := url.ParseQuery(string(r.Body))
-			if form.Get("count") == "2" {
+			if form.Get("ofs") == "0" && form.Get("req0___data__") != "" {
 				checkedSend = true
 				var msg0 any
 				if err := json.Unmarshal([]byte(form.Get("req0___data__")), &msg0); err != nil {

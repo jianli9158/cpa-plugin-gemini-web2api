@@ -23,7 +23,7 @@ var Defaults = map[string]string{
 	"ACCOUNT_COOLDOWN": "2m", "SESSION_TTL": "30m", "INIT_TIMEOUT": "20s", "MODEL_MAPPING": "", "HIDDEN_MODELS": "gemini-canvas,gemini-guided-learning," + PredefinedGemsSelector,
 	"GEMINI_SAVE_HISTORY": "false", "GEMINI_CONTINUE_SESSION": "false", "TASK_THINKING": "false",
 	"LOG_LEVEL": "info", "LOG_FORMAT": "text", "REQUEST_BODY_LOG": "false", "LOG_FILE": "true", "LOG_MAX_TOTAL_MB": "500",
-	"PER_ACCOUNT_CONCURRENCY": "1", "ROUTING_STRATEGY": "round-robin", "CLIENT_PROFILE": "desktop",
+	"PER_ACCOUNT_CONCURRENCY": "1", "ROUTING_STRATEGY": "round-robin", "CLIENT_PROFILE": "desktop", "RESIDENT_WORKER": "waa", "RESIDENT_BROWSER": "false", "WARM_WORKERS": "-1", "MAX_ACTIVE_WORKERS": "0", "WARM_STARTUP_CONCURRENCY": "2", "WAA_SHARDS": "0",
 	"FIRST_EVENT_HEDGE": "off", "FIRST_EVENT_HEDGE_MODELS": "gemini-4-carbon,gemini-4-argon,gemini-4-neon,gemini-neon,gemini-4-hydrogen,gemini-helium", "FIRST_EVENT_TIMEOUT": "off",
 	"NONSTREAM_KEEPALIVE": "true", "FAKE_STREAM": "false",
 	"ACCOUNT_ORDER": "", "MODEL_ACCOUNTS": "", "MAX_ACCOUNT_SWITCHES": "", "MAX_QUOTA_SWITCHES": "off", "ACCOUNT_SWITCH_INTERVAL": "off",
@@ -58,7 +58,21 @@ type Config struct {
 	PerAccountConcurrency int
 	RoutingStrategy       string
 	// ClientProfile 是上游请求客户端身份：desktop（默认，Windows Gemini 客户端 SOURCE_JXP=40）或 web（Chrome 网页端 SOURCE_BARD_WEB=1）
-	ClientProfile         string
+	ClientProfile string
+	// ResidentWorker 控制常驻 BotGuard Worker 后端："waa"（默认，进程内 SpiderMonkey 轻量引擎）、"browser"（共享无头 Chrome）、"off"（关闭）
+	ResidentWorker string
+	// WarmWorkers 控制启动时预热的常驻 Worker 数量：-1 全部预热，0 纯按需懒启动，正整数 N 仅预热前 N 个就绪账号
+	WarmWorkers int
+	// MaxActiveWorkers 控制进程内同时保持活跃的常驻 Worker 上限：0 不限制，正整数 N 超限时按 LRU 淘汰回待机态
+	MaxActiveWorkers int
+	// WarmStartupConcurrency 控制冷启动预热并发上限（默认 2）
+	WarmStartupConcurrency int
+	// WAAShards 控制 SpiderMonkey 共享分片 OS 线程上限：0 自动按 clamp(GOMAXPROCS/2, 2, 6)，正整数显式指定
+	WAAShards int
+	// ResidentBrowser 旧版兼容别名，为真且未显式指定 ResidentWorker 时映射为 "browser" 模式
+	ResidentBrowser bool
+	// ChromePath 是可选的本机 Chrome / Chromium / Edge / Brave 可执行文件路径覆盖
+	ChromePath string
 	AccountOrder          []string
 	ModelAccounts         map[string][]string
 	FirstEventHedge       string

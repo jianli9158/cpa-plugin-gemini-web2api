@@ -318,6 +318,43 @@ func (p *Plugin) handleRegister(raw []byte) (any, error) {
 					Description: "Upstream client identity profile: desktop (Windows Gemini Desktop App SOURCE_JXP=40) or web (Chrome browser SOURCE_BARD_WEB=1)",
 				},
 				{
+					Name:        "resident_worker",
+					Type:        pluginapi.ConfigFieldTypeEnum,
+					Default:     config.Defaults["RESIDENT_WORKER"],
+					EnumValues:  []string{"waa", "browser", "off"},
+					Description: "Resident BotGuard worker mode: waa (default, lightweight in-process SpiderMonkey WAA ~30-60MB RAM, zero Chrome), browser (isolated shared headless Chrome), or off",
+				},
+				{
+					Name:        "warm_workers",
+					Type:        pluginapi.ConfigFieldTypeInteger,
+					Default:     -1,
+					Description: "Number of ready accounts to pre-warm on startup: -1 warms all ready accounts, 0 uses pure on-demand lazy activation, N > 0 pre-warms first N accounts",
+				},
+				{
+					Name:        "max_active_workers",
+					Type:        pluginapi.ConfigFieldTypeInteger,
+					Default:     0,
+					Description: "Maximum concurrent active resident workers in memory: 0 is unlimited, N > 0 evicts least-recently-used idle workers back to standby",
+				},
+				{
+					Name:        "warm_startup_concurrency",
+					Type:        pluginapi.ConfigFieldTypeInteger,
+					Default:     2,
+					Description: "Maximum concurrent cold-start worker initializations during startup warmup (default 2)",
+				},
+				{
+					Name:        "waa_shards",
+					Type:        pluginapi.ConfigFieldTypeInteger,
+					Default:     0,
+					Description: "Maximum SpiderMonkey JSContext shard OS threads for waa mode: 0 auto-scales clamp(GOMAXPROCS/2, 2, 6), positive integer sets explicit cap (1-16)",
+				},
+				{
+					Name:        "resident_browser",
+					Type:        pluginapi.ConfigFieldTypeBoolean,
+					Default:     false,
+					Description: "Legacy alias for resident_worker: browser (kept for backwards compatibility when resident_worker is omitted)",
+				},
+				{
 					Name:        "route_unprefixed_models",
 					Type:        pluginapi.ConfigFieldTypeBoolean,
 					Default:     true,

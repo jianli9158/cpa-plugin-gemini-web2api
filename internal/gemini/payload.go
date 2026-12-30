@@ -7,6 +7,11 @@ func buildGeneratePayload(request GenerateRequest, language string, preferences 
 
 // buildGeneratePayloadWithSource 按指定 requestSource（网页端 1，桌面客户端 40）构造 99 槽生成请求载荷
 func buildGeneratePayloadWithSource(request GenerateRequest, language string, preferences Preferences, requestID, contextID string, temporaryChat, modelSwitched bool, requestSource int) []any {
+	return buildGeneratePayloadWithBotGuard(request, language, preferences, requestID, "", contextID, temporaryChat, modelSwitched, requestSource)
+}
+
+// buildGeneratePayloadWithBotGuard 按指定 requestSource 与配对 BotGuard 证明（inner[3] 与 inner[4]）构造 99 槽生成请求载荷
+func buildGeneratePayloadWithBotGuard(request GenerateRequest, language string, preferences Preferences, requestID, botguardResponse, botguardSalt string, temporaryChat, modelSwitched bool, requestSource int) []any {
 	if requestSource <= 0 {
 		requestSource = requestSourceBardWeb
 	}
@@ -81,8 +86,10 @@ func buildGeneratePayloadWithSource(request GenerateRequest, language string, pr
 		}
 		inner[71] = []any{conversation.CID, nil, nil, nil, nil, nil, nil, token}
 	}
-	if contextID != "" {
-		inner[4] = contextID
+	// 官网 _.fxe 要求 botguardResponse（inner[3]）与 botguardSalt（inner[4]）必须成对出现；缺任一者时同时置空
+	if botguardResponse != "" && botguardSalt != "" {
+		inner[3] = botguardResponse
+		inner[4] = botguardSalt
 	}
 	inner[6] = []any{0}
 	inner[7] = 1

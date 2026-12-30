@@ -46,14 +46,19 @@ func TestPluginLifecycleAndCapabilities(t *testing.T) {
 	if !strings.Contains(string(regJSON), `"Name":"gemini-web2api"`) {
 		t.Fatalf("unexpected registration metadata: %s", string(regJSON))
 	}
-	if !strings.Contains(string(regJSON), `"Version":"1.2.0"`) ||
+	if !strings.Contains(string(regJSON), `"Version":"1.3.0"`) ||
 		!strings.Contains(string(regJSON), `"client_profile"`) ||
+		!strings.Contains(string(regJSON), `"resident_worker"`) ||
+		!strings.Contains(string(regJSON), `"warm_workers"`) ||
+		!strings.Contains(string(regJSON), `"max_active_workers"`) ||
+		!strings.Contains(string(regJSON), `"warm_startup_concurrency"`) ||
+		!strings.Contains(string(regJSON), `"waa_shards"`) ||
 		!strings.Contains(string(regJSON), `"continue_session"`) ||
 		!strings.Contains(string(regJSON), `"hidden_models"`) ||
 		!strings.Contains(string(regJSON), `"login_browser"`) ||
 		!strings.Contains(string(regJSON), `"camoufox_path"`) ||
 		!strings.Contains(string(regJSON), `"chrome_path"`) {
-		t.Fatalf("expected version 1.2.0 and browser isolation config fields: %s", string(regJSON))
+		t.Fatalf("expected version 1.3.0 and resident/browser config fields: %s", string(regJSON))
 	}
 	if !strings.Contains(string(regJSON), `"executor":true`) || !strings.Contains(string(regJSON), `"auth_provider":true`) {
 		t.Fatalf("missing expected capabilities: %s", string(regJSON))
@@ -1506,6 +1511,49 @@ func TestV114HardeningFixes(t *testing.T) {
 	}
 	if r := hostAliasRes.(pluginapi.ModelRouteResponse); r.Handled {
 		t.Fatalf("expected host oauth.model-alias request to defer (Handled=false), got %+v", r)
+	}
+}
+
+func TestParseResidentWorkerConfig(t *testing.T) {
+	// 1. Default config enables lightweight in-process SpiderMonkey WAA with full warmup.
+	pcfg, cfg, _, err := cpa.ParsePluginConfig(nil)
+	if err != nil {
+		t.Fatalf("ParsePluginConfig(nil) failed: %v", err)
+	}
+	if pcfg.ResidentWorker != "waa" || cfg.ResidentWorker != "waa" || cfg.ResidentBrowser {
+		t.Fatalf("expected default resident_worker=waa, got pcfg=%q cfg=%q legacy=%v", pcfg.ResidentWorker, cfg.ResidentWorker, cfg.ResidentBrowser)
+	}
+	if cfg.WarmWorkers != -1 || cfg.MaxActiveWorkers != 0 || cfg.WarmStartupConcurrency != 2 || cfg.WAAShards != 0 {
+		t.Fatalf("unexpected default resident tuning: warm=%d maxActive=%d conc=%d shards=%d",
+			cfg.WarmWorkers, cfg.MaxActiveWorkers, cfg.WarmStartupConcurrency, cfg.WAAShards)
+	}
+
+	// 2. Legacy resident_browser: true maps cleanly to resident_worker: browser when resident_worker is unset.
+	_, legacyCfg, _, err := cpa.ParsePluginConfig([]byte("resident_browser: true\n"))
+	if err != nil {
+		t.Fatalf("ParsePluginConfig(legacy) failed: %v", err)
+	}
+	if legacyCfg.ResidentWorker != "browser" || !legacyCfg.ResidentBrowser {
+		t.Fatalf("expected legacy resident_browser=true -> resident_worker=browser, got %q (legacy=%v)", legacyCfg.ResidentWorker, legacyCfg.ResidentBrowser)
+	}
+
+	// 3. Explicit resident_worker + tuning parameters override defaults and legacy flags.
+	customYAML := []byte("resident_worker: waa\nwarm_workers: 3\nmax_active_workers: 5\nwarm_startup_concurrency: 4\nwaa_shards: 3\n")
+	_, customCfg, _, err := cpa.ParsePluginConfig(customYAML)
+	if err != nil {
+		t.Fatalf("ParsePluginConfig(custom) failed: %v", err)
+	}
+	if customCfg.ResidentWorker != "waa" || customCfg.WarmWorkers != 3 || customCfg.MaxActiveWorkers != 5 || customCfg.WarmStartupConcurrency != 4 || customCfg.WAAShards != 3 {
+		t.Fatalf("unexpected custom resident config: %+v", customCfg)
+	}
+
+	// 4. Explicit resident_worker: off disables resident pool even if legacy resident_browser: true is left in YAML.
+	_, offCfg, _, err := cpa.ParsePluginConfig([]byte("resident_worker: off\nresident_browser: true\nwarm_workers: 0\n"))
+	if err != nil {
+		t.Fatalf("ParsePluginConfig(off) failed: %v", err)
+	}
+	if offCfg.ResidentWorker != "off" || offCfg.ResidentBrowser || offCfg.WarmWorkers != 0 {
+		t.Fatalf("expected resident_worker=off warm=0, got mode=%q legacy=%v warm=%d", offCfg.ResidentWorker, offCfg.ResidentBrowser, offCfg.WarmWorkers)
 	}
 }
 
