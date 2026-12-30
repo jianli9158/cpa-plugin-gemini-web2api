@@ -66,12 +66,12 @@ Open the CLIProxyAPI Management Center (or EasyCLIProxyAPI desktop app), navigat
 
 ### Option 2: Download Prebuilt Binary from GitHub Releases
 1. Download the archive for your platform from [Releases](https://github.com/jianli9158/cpa-plugin-gemini-web2api/releases):
-   - macOS Apple Silicon: `gemini-web2api_1.3.2_darwin_arm64.zip`
-   - macOS Intel: `gemini-web2api_1.3.2_darwin_amd64.zip`
-   - Linux x86_64: `gemini-web2api_1.3.2_linux_amd64.zip`
-   - Linux ARM64: `gemini-web2api_1.3.2_linux_arm64.zip`
-   - Windows x86_64: `gemini-web2api_1.3.2_windows_amd64.zip`
-   - Windows ARM64: `gemini-web2api_1.3.2_windows_arm64.zip`
+   - macOS Apple Silicon: `gemini-web2api_1.3.3_darwin_arm64.zip`
+   - macOS Intel: `gemini-web2api_1.3.3_darwin_amd64.zip`
+   - Linux x86_64: `gemini-web2api_1.3.3_linux_amd64.zip`
+   - Linux ARM64: `gemini-web2api_1.3.3_linux_arm64.zip`
+   - Windows x86_64: `gemini-web2api_1.3.3_windows_amd64.zip`
+   - Windows ARM64: `gemini-web2api_1.3.3_windows_arm64.zip`
 2. Extract the dynamic library (`gemini-web2api.dylib` / `gemini-web2api.so` / `gemini-web2api.dll`) into CLIProxyAPI's plugin directory:
    ```text
    plugins/<goos>/<goarch>/gemini-web2api.{dylib,so,dll}
@@ -131,7 +131,7 @@ plugins:
       account_cooldown: "2m"
       session_ttl: "30m"
       init_timeout: "20s"
-      model_prefix: "gemini-web/"
+      model_prefix: "web/"
       route_unprefixed_models: true
       sync_auth_files: true
       login_browser: "auto" # auto (prefer local Camoufox, fallback to Chrome) | camoufox | chrome

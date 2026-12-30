@@ -194,23 +194,24 @@ func (p *Plugin) handleModelRoute(raw []byte) (any, error) {
 		target = prov
 	}
 
-	prefix := strings.TrimSpace(p.Config().ModelPrefix)
-	if prefix == "" {
-		prefix = "gemini-web/"
-	}
+	prefix := p.effectiveModelPrefix()
 
 	lowerModel := strings.ToLower(model)
-	for _, pfx := range []string{strings.ToLower(prefix), "gemini-web/", "gemini-web2api/"} {
+	for _, pfx := range []string{strings.ToLower(prefix), "web/", "gemini-web/", "gemini-web2api/"} {
 		if pfx != "" && strings.HasPrefix(lowerModel, pfx) {
 			clean := strings.TrimSpace(model[len(pfx):])
 			if clean == "" {
 				continue
 			}
+			targetModel := clean
+			if targetKind == pluginapi.ModelRouteTargetProvider && prefix != "" {
+				targetModel = prefix + clean
+			}
 			return pluginapi.ModelRouteResponse{
 				Handled:     true,
 				TargetKind:  targetKind,
 				Target:      target,
-				TargetModel: clean,
+				TargetModel: targetModel,
 				Reason:      "routed prefixed Gemini Web model to gemini-web2api",
 			}, nil
 		}
@@ -228,8 +229,13 @@ func (p *Plugin) handleModelRoute(raw []byte) (any, error) {
 		clean := gemini.NormalizeModelID(StripModelPrefix(model, prefix))
 		if !hasBuiltinGemini || isExplicitMappedAlias(clean) || isGeminiWebExclusiveModel(clean) {
 			targetModel := model
-			if targetKind == pluginapi.ModelRouteTargetProvider && clean != "" && !strings.EqualFold(clean, model) && !p.hasExactCatalogModel(model) && p.hasExactCatalogModel(clean) {
-				targetModel = clean
+			if targetKind == pluginapi.ModelRouteTargetProvider && clean != "" {
+				prefixedClean := applyModelPrefix(clean, prefix)
+				if p.hasExactCatalogModel(prefixedClean) {
+					targetModel = prefixedClean
+				} else if !strings.EqualFold(clean, model) && !p.hasExactCatalogModel(model) && p.hasExactCatalogModel(clean) {
+					targetModel = clean
+				}
 			}
 			return pluginapi.ModelRouteResponse{
 				Handled:     true,
@@ -268,10 +274,13 @@ func isGeminiWebExclusiveModel(normalizedModel string) bool {
 	if lower == "" {
 		return false
 	}
-	return strings.HasPrefix(lower, "gemini-4-") ||
-		strings.HasPrefix(lower, "gemini-deep-research") ||
+	return strings.HasPrefix(lower, "gemini-deep-research") ||
 		strings.HasPrefix(lower, "deep-research") ||
 		strings.HasPrefix(lower, "nano-banana") ||
+		strings.HasPrefix(lower, "gemini-gif") ||
+		strings.HasPrefix(lower, "gemini-video-gif") ||
+		strings.HasPrefix(lower, "gemini-canvas") ||
+		strings.HasPrefix(lower, "gemini-guided-learning") ||
 		strings.HasSuffix(lower, "-task") ||
 		strings.HasSuffix(lower, "-local")
 }
@@ -296,7 +305,11 @@ func (p *Plugin) cachedPoolCatalog() *modelCatalogCache {
 	knownIDs := make(map[string]struct{}, len(models))
 	knownCanon := make(map[string]struct{}, len(models))
 	for _, m := range models {
-		id := strings.ToLower(gemini.NormalizeModelID(m.ID))
+		rawID := strings.ToLower(strings.TrimSpace(m.ID))
+		if rawID != "" {
+			knownIDs[rawID] = struct{}{}
+		}
+		id := strings.ToLower(gemini.NormalizeModelID(StripModelPrefix(m.ID, prefix)))
 		if id == "" {
 			continue
 		}
@@ -336,10 +349,30 @@ func (p *Plugin) isKnownModel(modelID string) bool {
 	return ok
 }
 
+func (p *Plugin) effectiveModelPrefix() string {
+	prefix := strings.TrimSpace(p.Config().ModelPrefix)
+	if prefix == "" {
+		return DefaultModelPrefix
+	}
+	return prefix
+}
+
+func applyModelPrefix(id string, prefix string) string {
+	trimmed := strings.TrimSpace(id)
+	prefix = strings.TrimSpace(prefix)
+	if trimmed == "" || prefix == "" {
+		return trimmed
+	}
+	if strings.HasPrefix(strings.ToLower(trimmed), strings.ToLower(prefix)) {
+		return trimmed
+	}
+	return prefix + trimmed
+}
+
 func StripModelPrefix(model string, configuredPrefix string) string {
 	trimmed := strings.TrimSpace(model)
 	lower := strings.ToLower(trimmed)
-	for _, pfx := range []string{strings.ToLower(strings.TrimSpace(configuredPrefix)), "gemini-web/", "gemini-web2api/"} {
+	for _, pfx := range []string{strings.ToLower(strings.TrimSpace(configuredPrefix)), "web/", "gemini-web/", "gemini-web2api/"} {
 		if pfx != "" && strings.HasPrefix(lower, pfx) {
 			return strings.TrimSpace(trimmed[len(pfx):])
 		}
@@ -459,11 +492,12 @@ func (p *Plugin) buildCatalogModelsForAccount(accountID string) []pluginapi.Mode
 		out = append(out, info)
 	}
 
+	prefix := p.effectiveModelPrefix()
 	for _, cm := range rawModels {
 		if cm.Hidden || config.IsModelHidden(cm.ID, cm.PredefinedGem) {
 			continue
 		}
-		info := convertCatalogModel(cm)
+		info := convertCatalogModel(cm, prefix)
 		if info.ID != "" {
 			addModel(info)
 		}
@@ -471,11 +505,12 @@ func (p *Plugin) buildCatalogModelsForAccount(accountID string) []pluginapi.Mode
 	return out
 }
 
-func convertCatalogModel(cm adapter.CatalogModel) pluginapi.ModelInfo {
+func convertCatalogModel(cm adapter.CatalogModel, prefix string) pluginapi.ModelInfo {
 	id := strings.TrimPrefix(strings.TrimSpace(cm.ID), "models/")
 	if id == "" {
 		return pluginapi.ModelInfo{}
 	}
+	prefixedID := applyModelPrefix(id, prefix)
 	displayName := strings.TrimSpace(cm.DisplayName)
 	if displayName == "" {
 		displayName = id
@@ -517,12 +552,12 @@ func convertCatalogModel(cm adapter.CatalogModel) pluginapi.ModelInfo {
 	}
 
 	return pluginapi.ModelInfo{
-		ID:                         id,
+		ID:                         prefixedID,
 		Object:                     "model",
 		OwnedBy:                    ProviderID,
 		Type:                       ProviderID,
 		DisplayName:                displayName,
-		Name:                       "models/" + id,
+		Name:                       "models/" + prefixedID,
 		Description:                cm.Description,
 		InputTokenLimit:            int64(inLimit),
 		OutputTokenLimit:           int64(outLimit),

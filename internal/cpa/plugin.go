@@ -514,8 +514,8 @@ func (p *Plugin) handleRegister(raw []byte) (any, error) {
 				{
 					Name:        "model_prefix",
 					Type:        pluginapi.ConfigFieldTypeString,
-					Default:     "gemini-web/",
-					Description: "Model routing prefix for explicit Gemini Web routing",
+					Default:     "web/",
+					Description: "Model ID and routing prefix for all Gemini Web models (default: web/)",
 				},
 				{
 					Name:        "account_cooldown",

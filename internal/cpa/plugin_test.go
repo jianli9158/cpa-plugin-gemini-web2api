@@ -47,7 +47,7 @@ func TestPluginLifecycleAndCapabilities(t *testing.T) {
 	if !strings.Contains(string(regJSON), `"Name":"gemini-web2api"`) {
 		t.Fatalf("unexpected registration metadata: %s", string(regJSON))
 	}
-	if !strings.Contains(string(regJSON), `"Version":"1.3.2"`) ||
+	if !strings.Contains(string(regJSON), `"Version":"1.3.3"`) ||
 		!strings.Contains(string(regJSON), `"client_profile"`) ||
 		!strings.Contains(string(regJSON), `"resident_worker"`) ||
 		!strings.Contains(string(regJSON), `"warm_workers"`) ||
@@ -59,7 +59,7 @@ func TestPluginLifecycleAndCapabilities(t *testing.T) {
 		!strings.Contains(string(regJSON), `"login_browser"`) ||
 		!strings.Contains(string(regJSON), `"camoufox_path"`) ||
 		!strings.Contains(string(regJSON), `"chrome_path"`) {
-		t.Fatalf("expected version 1.3.2 and resident/browser config fields: %s", string(regJSON))
+		t.Fatalf("expected version 1.3.3 and resident/browser config fields: %s", string(regJSON))
 	}
 	if !strings.Contains(string(regJSON), `"executor":true`) || !strings.Contains(string(regJSON), `"auth_provider":true`) {
 		t.Fatalf("missing expected capabilities: %s", string(regJSON))
@@ -113,18 +113,17 @@ func TestPluginLifecycleAndCapabilities(t *testing.T) {
 	if modelResp.Provider != "gemini-web2api" || len(modelResp.Models) == 0 {
 		t.Fatalf("expected non-empty models from model.static, got: %+v", modelResp)
 	}
-	hasPrefixed := false
+	hasWebPrefixed := false
 	hasUnprefixed := false
 	for _, m := range modelResp.Models {
-		if m.ID == "gemini-3.8-flash" || m.ID == "gemini-4-carbon" || m.ID == "gemini-4-argon" {
+		if strings.HasPrefix(m.ID, "web/") {
+			hasWebPrefixed = true
+		} else {
 			hasUnprefixed = true
 		}
-		if strings.HasPrefix(m.ID, "gemini-web/") {
-			hasPrefixed = true
-		}
 	}
-	if !hasUnprefixed || hasPrefixed {
-		t.Fatalf("expected unprefixed gemini models without duplicate gemini-web/* prefix in catalog")
+	if !hasWebPrefixed || hasUnprefixed {
+		t.Fatalf("expected all catalog models to have default web/ prefix, got hasWebPrefixed=%v hasUnprefixed=%v", hasWebPrefixed, hasUnprefixed)
 	}
 
 	routeReq, _ := json.Marshal(pluginapi.ModelRouteRequest{
@@ -1393,15 +1392,15 @@ func TestV114HardeningFixes(t *testing.T) {
 
 	// Exclusive Gemini Web model should route even when aistudio2api/gemini providers are present.
 	exclReq, _ := json.Marshal(pluginapi.ModelRouteRequest{
-		RequestedModel:     "gemini-4-carbon",
+		RequestedModel:     "gemini-deep-research",
 		AvailableProviders: []string{"gemini", "aistudio2api", "vertex"},
 	})
 	exclRes, err := p.HandleMethod(pluginabi.MethodModelRoute, exclReq)
 	if err != nil {
 		t.Fatalf("model.route exclusive failed: %v", err)
 	}
-	if r := exclRes.(pluginapi.ModelRouteResponse); !r.Handled || r.TargetModel != "gemini-4-carbon" {
-		t.Fatalf("expected gemini-4-carbon to route to plugin even with builtin gemini present, got %+v", r)
+	if r := exclRes.(pluginapi.ModelRouteResponse); !r.Handled || r.TargetModel != "gemini-deep-research" {
+		t.Fatalf("expected gemini-deep-research to route to plugin even with builtin gemini present, got %+v", r)
 	}
 
 	// Custom model_mapping alias should also route even with builtin providers present.
@@ -1463,20 +1462,20 @@ func TestV114HardeningFixes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("model.route provider unprefixed failed: %v", err)
 	}
-	if r := provUnprefixedRes.(pluginapi.ModelRouteResponse); !r.Handled || r.TargetKind != pluginapi.ModelRouteTargetProvider || r.Target != cpa.ProviderID || r.TargetModel != "gemini-4-carbon" {
-		t.Fatalf("expected provider route for unprefixed model when gemini-web2api auth exists, got %+v", r)
+	if r := provUnprefixedRes.(pluginapi.ModelRouteResponse); !r.Handled || r.TargetKind != pluginapi.ModelRouteTargetProvider || r.Target != cpa.ProviderID || r.TargetModel != "web/gemini-4-carbon" {
+		t.Fatalf("expected provider route for unprefixed model to target web/gemini-4-carbon, got %+v", r)
 	}
 
 	provPrefixedReq, _ := json.Marshal(pluginapi.ModelRouteRequest{
-		RequestedModel:     "gemini-web/gemini-4-carbon",
+		RequestedModel:     "web/gemini-4-carbon",
 		AvailableProviders: []string{"gemini-web2api"},
 	})
 	provPrefixedRes, err := p.HandleMethod(pluginabi.MethodModelRoute, provPrefixedReq)
 	if err != nil {
 		t.Fatalf("model.route provider prefixed failed: %v", err)
 	}
-	if r := provPrefixedRes.(pluginapi.ModelRouteResponse); !r.Handled || r.TargetKind != pluginapi.ModelRouteTargetProvider || r.Target != cpa.ProviderID || r.TargetModel != "gemini-4-carbon" {
-		t.Fatalf("expected provider route with stripped prefix, got %+v", r)
+	if r := provPrefixedRes.(pluginapi.ModelRouteResponse); !r.Handled || r.TargetKind != pluginapi.ModelRouteTargetProvider || r.Target != cpa.ProviderID || r.TargetModel != "web/gemini-4-carbon" {
+		t.Fatalf("expected provider route with web/ prefix, got %+v", r)
 	}
 
 	provGoogleReq, _ := json.Marshal(pluginapi.ModelRouteRequest{
@@ -1487,8 +1486,8 @@ func TestV114HardeningFixes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("model.route provider google/ failed: %v", err)
 	}
-	if r := provGoogleRes.(pluginapi.ModelRouteResponse); !r.Handled || r.TargetKind != pluginapi.ModelRouteTargetProvider || r.Target != cpa.ProviderID || r.TargetModel != "gemini-4-carbon" {
-		t.Fatalf("expected provider route to normalize google/ prefix to catalog model ID, got %+v", r)
+	if r := provGoogleRes.(pluginapi.ModelRouteResponse); !r.Handled || r.TargetKind != pluginapi.ModelRouteTargetProvider || r.Target != cpa.ProviderID || r.TargetModel != "web/gemini-4-carbon" {
+		t.Fatalf("expected provider route to normalize google/ prefix to web/ catalog model ID, got %+v", r)
 	}
 
 	// Host oauth.model-alias matching an otherwise routable prefixed model should defer to host routing.
@@ -1512,6 +1511,44 @@ func TestV114HardeningFixes(t *testing.T) {
 	}
 	if r := hostAliasRes.(pluginapi.ModelRouteResponse); r.Handled {
 		t.Fatalf("expected host oauth.model-alias request to defer (Handled=false), got %+v", r)
+	}
+
+	// When aistudio2api is also present, unprefixed gemini-4-* models must NOT be hijacked by gemini-web2api,
+	// whereas explicit web/* prefixed requests still route to gemini-web2api.
+	sharedNeonReq, _ := json.Marshal(pluginapi.ModelRouteRequest{
+		RequestedModel:     "gemini-4-carbon",
+		AvailableProviders: []string{"aistudio2api", "gemini-web2api"},
+	})
+	sharedNeonRes, err := p.HandleMethod(pluginabi.MethodModelRoute, sharedNeonReq)
+	if err != nil {
+		t.Fatalf("model.route shared gemini-4-carbon failed: %v", err)
+	}
+	if r := sharedNeonRes.(pluginapi.ModelRouteResponse); r.Handled {
+		t.Fatalf("expected unprefixed gemini-4-carbon to defer to aistudio2api when both providers are available, got %+v", r)
+	}
+
+	prefixedWithAISReq, _ := json.Marshal(pluginapi.ModelRouteRequest{
+		RequestedModel:     "web/gemini-4-carbon",
+		AvailableProviders: []string{"aistudio2api", "gemini-web2api"},
+	})
+	prefixedWithAISRes, err := p.HandleMethod(pluginabi.MethodModelRoute, prefixedWithAISReq)
+	if err != nil {
+		t.Fatalf("model.route web/gemini-4-carbon with aistudio2api failed: %v", err)
+	}
+	if r := prefixedWithAISRes.(pluginapi.ModelRouteResponse); !r.Handled || r.TargetKind != pluginapi.ModelRouteTargetProvider || r.Target != cpa.ProviderID || r.TargetModel != "web/gemini-4-carbon" {
+		t.Fatalf("expected web/gemini-4-carbon to route to gemini-web2api even when aistudio2api is present, got %+v", r)
+	}
+
+	exclusiveDRReq, _ := json.Marshal(pluginapi.ModelRouteRequest{
+		RequestedModel:     "gemini-deep-research",
+		AvailableProviders: []string{"aistudio2api", "gemini-web2api"},
+	})
+	exclusiveDRRes, err := p.HandleMethod(pluginabi.MethodModelRoute, exclusiveDRReq)
+	if err != nil {
+		t.Fatalf("model.route exclusive gemini-deep-research failed: %v", err)
+	}
+	if r := exclusiveDRRes.(pluginapi.ModelRouteResponse); !r.Handled || r.Target != cpa.ProviderID || r.TargetModel != "web/gemini-deep-research" {
+		t.Fatalf("expected exclusive gemini-deep-research to route to gemini-web2api, got %+v", r)
 	}
 }
 

@@ -84,6 +84,8 @@ const (
 
 var PluginVersion = app.Version()
 
+const DefaultModelPrefix = "web/"
+
 // PluginConfig defines the YAML/JSON configuration under plugins.configs.gemini-web2api in CLIProxyAPI's config.yaml.
 type PluginConfig struct {
 	DataDir               string            `json:"data_dir" yaml:"data_dir"`
@@ -484,6 +486,9 @@ func ParsePluginConfig(raw []byte) (PluginConfig, config.Config, string, error) 
 	pcfg.ClientProfile = clientProfile
 	pcfg.ResidentWorker = residentWorker
 	pcfg.ModelPrefix = strings.TrimSpace(pcfg.ModelPrefix)
+	if pcfg.ModelPrefix == "" {
+		pcfg.ModelPrefix = DefaultModelPrefix
+	}
 	pcfg.LoginBrowser = chromeauth.NormalizeBrowserPreference(pcfg.LoginBrowser)
 	pcfg.CamoufoxPath = strings.TrimSpace(pcfg.CamoufoxPath)
 	pcfg.ChromePath = strings.TrimSpace(pcfg.ChromePath)

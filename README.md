@@ -68,12 +68,12 @@ flowchart LR
 
 ### 方式二：从 GitHub Releases 下载预编译包
 1. 前往 [Releases](https://github.com/jianli9158/cpa-plugin-gemini-web2api/releases) 下载对应平台的压缩包：
-   - macOS Apple Silicon: `gemini-web2api_1.3.2_darwin_arm64.zip`
-   - macOS Intel: `gemini-web2api_1.3.2_darwin_amd64.zip`
-   - Linux x86_64: `gemini-web2api_1.3.2_linux_amd64.zip`
-   - Linux ARM64: `gemini-web2api_1.3.2_linux_arm64.zip`
-   - Windows x86_64: `gemini-web2api_1.3.2_windows_amd64.zip`
-   - Windows ARM64: `gemini-web2api_1.3.2_windows_arm64.zip`
+   - macOS Apple Silicon: `gemini-web2api_1.3.3_darwin_arm64.zip`
+   - macOS Intel: `gemini-web2api_1.3.3_darwin_amd64.zip`
+   - Linux x86_64: `gemini-web2api_1.3.3_linux_amd64.zip`
+   - Linux ARM64: `gemini-web2api_1.3.3_linux_arm64.zip`
+   - Windows x86_64: `gemini-web2api_1.3.3_windows_amd64.zip`
+   - Windows ARM64: `gemini-web2api_1.3.3_windows_arm64.zip`
 2. 解压出动态库文件（`gemini-web2api.dylib` / `gemini-web2api.so` / `gemini-web2api.dll`），放入 CLIProxyAPI 的插件目录：
    ```text
    plugins/<goos>/<goarch>/gemini-web2api.{dylib,so,dll}
@@ -133,7 +133,7 @@ plugins:
       account_cooldown: "2m"
       session_ttl: "30m"
       init_timeout: "20s"
-      model_prefix: "gemini-web/"
+      model_prefix: "web/"
       route_unprefixed_models: true
       sync_auth_files: true
       login_browser: "auto" # auto (优先本机 Camoufox, 缺失回退 Chrome) | camoufox | chrome
@@ -169,7 +169,7 @@ plugins:
 | `session_ttl` | `string` | `"30m"` | 多轮对话上下文绑定同一账号的保持时长 |
 | `init_timeout` | `string` | `"20s"` | 单个账号初始化探测超时时长 |
 | `model_mapping` | `map[string]string` | `{}` | 自定义模型别名映射（如 `{"my-gemini": "gemini-4-neon"}`） |
-| `model_prefix` | `string` | `"gemini-web/"` | 模型路由前缀（如 `gemini-web/gemini-4-neon`） |
+| `model_prefix` | `string` | `"web/"` | 暴露给 CPA 目录与路由的统一模型前缀（默认所有模型均带 `web/` 前缀，如 `web/gemini-4-neon`，避免与 `aistudio2api` 同名冲突；同时兼容 `gemini-web/` 路由别名） |
 | `route_unprefixed_models` | `bool` | `true` | 是否直接路由无前缀 Gemini Web 模型（如 `gemini-4-neon`、`gemini-helium`） |
 | `sync_auth_files` | `bool` | `true` | 导入/删除账号时自动在 `~/.cli-proxy-api/` 下 1 对 1 同步/清理 `gemini-web2api-<id>.json` |
 | `login_browser` | `string` | `"auto"` | 本机登录浏览器策略：`auto`（检测到 Camoufox 优先使用，未安装回退 Chrome）、`camoufox`、`chrome`（绝不自动下载） |
@@ -214,12 +214,12 @@ curl http://127.0.0.1:8317/v1/chat/completions \
     "stream": true
   }'
 
-# 使用 gemini-web/ 前缀显式指定路由到 Gemini-Web2API 插件
+# 使用 web/ 前缀显式指定路由到 Gemini-Web2API 插件
 curl http://127.0.0.1:8317/v1/chat/completions \
   -H "Authorization: Bearer YOUR_CPA_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "gemini-web/gemini-helium",
+    "model": "web/gemini-helium",
     "messages": [{"role": "user", "content": "Explain quantum entanglement"}],
     "stream": true
   }'
