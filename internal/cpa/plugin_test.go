@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -47,7 +49,7 @@ func TestPluginLifecycleAndCapabilities(t *testing.T) {
 	if !strings.Contains(string(regJSON), `"Name":"gemini-web2api"`) {
 		t.Fatalf("unexpected registration metadata: %s", string(regJSON))
 	}
-	if !strings.Contains(string(regJSON), `"Version":"1.3.4"`) ||
+	if !strings.Contains(string(regJSON), `"Version":"1.3.5"`) ||
 		!strings.Contains(string(regJSON), `"client_profile"`) ||
 		!strings.Contains(string(regJSON), `"resident_worker"`) ||
 		!strings.Contains(string(regJSON), `"warm_workers"`) ||
@@ -59,7 +61,7 @@ func TestPluginLifecycleAndCapabilities(t *testing.T) {
 		!strings.Contains(string(regJSON), `"login_browser"`) ||
 		!strings.Contains(string(regJSON), `"camoufox_path"`) ||
 		!strings.Contains(string(regJSON), `"chrome_path"`) {
-		t.Fatalf("expected version 1.3.4 and resident/browser config fields: %s", string(regJSON))
+		t.Fatalf("expected version 1.3.5 and resident/browser config fields: %s", string(regJSON))
 	}
 	if !strings.Contains(string(regJSON), `"executor":true`) || !strings.Contains(string(regJSON), `"auth_provider":true`) {
 		t.Fatalf("missing expected capabilities: %s", string(regJSON))
@@ -1811,8 +1813,9 @@ func TestManagementRegisterAndDispatchV8AndLegacyV0(t *testing.T) {
 			t.Fatalf("expected 200 text/html for %s, got status=%d ct=%q", uiPath, resp.StatusCode, resp.Headers.Get("Content-Type"))
 		}
 		for _, marker := range []string{
-			"/v8/management/plugins",
-			"/v8/management/plugin-routes/",
+			"MGMT_V8_BASE = '/v8/management'",
+			"MGMT_V8_PLUGIN_ROUTES_BASE = MGMT_V8_BASE + '/plugin-routes'",
+			"MGMT_V8_BASE + '/plugins'",
 			"X-CPA-Plugin-Generation",
 			"X-CPA-Plugin-SHA256",
 			"isPluginGenerationMismatch",
@@ -1820,6 +1823,9 @@ func TestManagementRegisterAndDispatchV8AndLegacyV0(t *testing.T) {
 			if !strings.Contains(body, marker) {
 				t.Fatalf("WebUI served at %s missing v8 marker %q", uiPath, marker)
 			}
+		}
+		if strings.Contains(body, "'/v0/management/'") || strings.Contains(body, "'/v8/management/'") || strings.Contains(body, "'/v8/management/plugin-routes/'") {
+			t.Fatalf("WebUI served at %s must not embed trailing-slash management path literals that oh-my-cpa rebasePluginReferences corrupts", uiPath)
 		}
 		if strings.Contains(body, "apiCall('/v0/management/gemini-web2api/") {
 			t.Fatalf("WebUI served at %s still contains hardcoded /v0/management/gemini-web2api/ apiCall", uiPath)
@@ -1896,6 +1902,138 @@ func TestManagementRegisterAndDispatchV8AndLegacyV0(t *testing.T) {
 	}
 	if otherRes.(pluginapi.ManagementResponse).StatusCode != http.StatusNotFound {
 		t.Fatalf("expected 404 for cross-plugin path, got %+v", otherRes)
+	}
+}
+
+func TestWebUIResilientToOhMyCPARebasing(t *testing.T) {
+	tmpDir := t.TempDir()
+	p := cpa.NewPlugin(nil)
+	defer func() {
+		_, _ = p.HandleMethod(pluginabi.MethodPluginShutdown, nil)
+	}()
+
+	cfgYAML := []byte("data_dir: " + filepath.ToSlash(tmpDir) + "\nauto_start: false\nguest_enabled: false\n")
+	regReq, _ := json.Marshal(map[string]any{
+		"config_yaml":    cfgYAML,
+		"schema_version": pluginabi.SchemaVersion,
+	})
+	if _, err := p.HandleMethod(pluginabi.MethodPluginRegister, regReq); err != nil {
+		t.Fatalf("plugin.register failed: %v", err)
+	}
+
+	reqRaw, _ := json.Marshal(pluginapi.ManagementRequest{
+		Method: http.MethodGet,
+		Path:   "/v0/resource/plugins/gemini-web2api/accounts",
+	})
+	resRaw, err := p.HandleMethod(pluginabi.MethodManagementHandle, reqRaw)
+	if err != nil {
+		t.Fatalf("management.handle UI failed: %v", err)
+	}
+	htmlBody := string(resRaw.(pluginapi.ManagementResponse).Body)
+
+	// Exact regex used by oh-my-cpa internal/api/management_plugin_host.go rebasePluginReferences.
+	pluginHostRef := regexp.MustCompile(`(^|[^A-Za-z0-9_.:/\\-])(/(?:v0/resource/plugins|v[08]/management)/)`)
+	if loc := pluginHostRef.FindStringSubmatchIndex(htmlBody); loc != nil {
+		t.Fatalf("WebUI HTML contains literal matched by oh-my-cpa rebasePluginReferences: %q", htmlBody[loc[0]:loc[1]])
+	}
+
+	rebasedHTML := pluginHostRef.ReplaceAllString(htmlBody, "${1}/api/v1/plugin-host${2}")
+	scriptStart := strings.Index(rebasedHTML, "<script>")
+	scriptEnd := strings.LastIndex(rebasedHTML, "</script>")
+	if scriptStart < 0 || scriptEnd <= scriptStart {
+		t.Fatalf("failed to locate inline <script> in WebUI HTML")
+	}
+	inlineJS := rebasedHTML[scriptStart+len("<script>") : scriptEnd]
+
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		return
+	}
+	harness := `
+const vm = require('vm');
+const calls = [];
+const elements = new Map();
+function getEl(id) {
+  if (!elements.has(id)) {
+    elements.set(id, { id, value: id === 'mgmtKey' ? 'test-mgmt-key' : '', textContent: '', innerHTML: '', className: '', style: {}, dataset: {}, focus() {}, setAttribute() {}, getAttribute() { return ''; } });
+  }
+  return elements.get(id);
+}
+const ctx = {
+  console, setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+  URL, URLSearchParams, Map, Set, Date, Array, Object, String, Number, Boolean, Error, RegExp, JSON, Promise, Math,
+  navigator: { language: 'zh-CN' },
+  location: { origin: 'http://127.0.0.1:8080', pathname: '/api/v1/plugin-host/v0/resource/plugins/gemini-web2api/accounts', search: '', hash: '', href: 'http://127.0.0.1:8080/api/v1/plugin-host/v0/resource/plugins/gemini-web2api/accounts', reload() {} },
+  history: { replaceState() {}, pushState() {} },
+  localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+  sessionStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+  document: {
+    hidden: false,
+    documentElement: { lang: 'zh-CN' },
+    getElementById: getEl,
+    querySelectorAll: () => [],
+    addEventListener: () => {}
+  },
+  fetch: async (url, opts) => {
+    const rawUrl = String(url);
+    const rebasedUrl = /^\/v[08]\/management\//.test(rawUrl) ? '/api/v1/plugin-host' + rawUrl : rawUrl;
+    calls.push({ url: rawUrl, rebasedUrl, method: (opts && opts.method) || 'GET', headers: (opts && opts.headers) || {} });
+    if (rebasedUrl === '/api/v1/plugin-host/v8/management/plugins') {
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({
+          plugins: [{
+            id: 'gemini-web2api',
+            enabled: true,
+            fused: false,
+            runtime_generation: 7,
+            artifact_sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+            management_routes: [
+              { method: 'GET', path: '/v0/management/gemini-web2api/status' },
+              { method: 'GET', path: '/v8/management/gemini-web2api/logs' },
+              { method: 'POST', path: '/v8/management/plugin-routes/gemini-web2api/gemini-web2api/accounts/refresh' }
+            ]
+          }]
+        })
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ status: { state: 'RUNNING', running: true }, accounts: [], cooldowns: [], logs: [] }) };
+  }
+};
+ctx.window = ctx;
+ctx.self = ctx;
+ctx.globalThis = ctx;
+vm.createContext(ctx);
+vm.runInContext(process.env.WEBUI_JS, ctx);
+(async () => {
+  await ctx.apiCall('status');
+  await ctx.apiCall('logs');
+  await ctx.apiCall('accounts/refresh', 'POST', { account_id: 'a' });
+  await ctx.apiCall('/api/v1/plugin-host/v0/management/gemini-web2api/status');
+  const expected = {
+    status: '/v8/management/plugin-routes/gemini-web2api/gemini-web2api/status',
+    logs: '/v8/management/plugin-routes/gemini-web2api/gemini-web2api/logs',
+    refresh: '/v8/management/plugin-routes/gemini-web2api/gemini-web2api/accounts/refresh'
+  };
+  for (const [label, want] of Object.entries(expected)) {
+    const matched = calls.find(c => c.url === want && c.rebasedUrl === '/api/v1/plugin-host' + want);
+    if (!matched) {
+      throw new Error('missing expected ' + label + ' URL ' + want + ', got: ' + JSON.stringify(calls));
+    }
+    if (matched.headers['X-CPA-Plugin-Generation'] !== '7') {
+      throw new Error('missing generation header on ' + label + ': ' + JSON.stringify(matched.headers));
+    }
+  }
+  const bad = calls.find(c => c.url.includes('/v0/management/') || c.url.includes('/plugin-routes/gemini-web2api/v0/'));
+  if (bad) {
+    throw new Error('corrupted route URL requested: ' + bad.url);
+  }
+})().catch(err => { console.error(err); process.exit(1); });
+`
+	cmd := exec.Command(nodeBin, "-e", harness)
+	cmd.Env = append(os.Environ(), "WEBUI_JS="+inlineJS)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("rebased WebUI JS execution failed: %v\n%s", err, string(out))
 	}
 }
 

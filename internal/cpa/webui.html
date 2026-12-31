@@ -770,15 +770,33 @@ function showToast(msg, isErr) {
   toastTimer = setTimeout(() => { el.style.display = 'none'; }, 4800);
 }
 
-function canonicalPluginEndpoint(rawPath) {
+const MGMT_V0_BASE = '/v0/management';
+const MGMT_V8_BASE = '/v8/management';
+const MGMT_V8_PLUGIN_ROUTES_BASE = MGMT_V8_BASE + '/plugin-routes';
+
+function stripPluginHostPrefix(rawPath) {
   let p = String(rawPath || '').trim().split('?')[0];
   if (!p) return '';
   if (!p.startsWith('/')) p = '/' + p;
+  for (const base of [MGMT_V8_BASE, MGMT_V0_BASE]) {
+    const marker = base + '/';
+    const idx = p.indexOf(marker);
+    if (idx > 0) {
+      p = p.slice(idx);
+      break;
+    }
+  }
+  return p;
+}
+
+function canonicalPluginEndpoint(rawPath) {
+  let p = stripPluginHostPrefix(rawPath);
+  if (!p) return '';
   p = p.replace(/\/+$/, '');
   const prefixes = [
-    '/v8/management/plugin-routes/' + PLUGIN_ID,
-    '/v8/management',
-    '/v0/management'
+    MGMT_V8_PLUGIN_ROUTES_BASE + '/' + PLUGIN_ID,
+    MGMT_V8_BASE,
+    MGMT_V0_BASE
   ];
   for (const prefix of prefixes) {
     if (p === prefix) {
@@ -799,18 +817,22 @@ function canonicalPluginEndpoint(rawPath) {
 }
 
 function toV8PluginRouteUrl(rawPath) {
-  let p = String(rawPath || '').trim().split('?')[0];
+  let p = stripPluginHostPrefix(rawPath);
   if (!p) return '';
-  if (p.startsWith('/v8/management/plugin-routes/')) {
+  const scopedBase = MGMT_V8_PLUGIN_ROUTES_BASE + '/';
+  if (p.startsWith(scopedBase)) {
     return p;
   }
-  if (p.startsWith('/v0/management/')) {
-    p = p.slice('/v0/management/'.length);
-  } else if (p.startsWith('/v8/management/')) {
-    p = p.slice('/v8/management/'.length);
+  const v0Prefix = MGMT_V0_BASE + '/';
+  const v8Prefix = MGMT_V8_BASE + '/';
+  if (p.startsWith(v0Prefix)) {
+    p = p.slice(v0Prefix.length);
+  } else if (p.startsWith(v8Prefix)) {
+    p = p.slice(v8Prefix.length);
   }
   p = p.replace(/^\/+/, '');
-  return '/v8/management/plugin-routes/' + PLUGIN_ID + '/' + p;
+  if (!p) return '';
+  return scopedBase + PLUGIN_ID + '/' + p;
 }
 
 function buildPluginRouteMap(routes) {
@@ -858,7 +880,7 @@ async function resolvePluginContext(key, forceRefresh = false) {
     return pluginV8ContextPromise.promise;
   }
   const pending = (async () => {
-    const res = await fetch('/v8/management/plugins', {
+    const res = await fetch(MGMT_V8_BASE + '/plugins', {
       method: 'GET',
       headers: {
         'Authorization': 'Bearer ' + key,
@@ -883,7 +905,7 @@ async function resolvePluginContext(key, forceRefresh = false) {
     const list = Array.isArray(data.plugins) ? data.plugins : (Array.isArray(data) ? data : []);
     const item = list.find(p => String((p && (p.id || p.plugin_id || p.name)) || '') === PLUGIN_ID);
     if (!item) {
-      throw new Error('在 /v8/management/plugins 中未找到插件 ' + PLUGIN_ID + '，请确认插件已加载且启用');
+      throw new Error('在 ' + MGMT_V8_BASE + '/plugins 中未找到插件 ' + PLUGIN_ID + '，请确认插件已加载且启用');
     }
     const generation = item.runtime_generation != null
       ? String(item.runtime_generation).trim()
@@ -916,14 +938,14 @@ async function resolvePluginContext(key, forceRefresh = false) {
 function resolveMgmtRequestUrl(ctx, method, endpoint) {
   const clean = canonicalPluginEndpoint(endpoint);
   if (ctx.mode === 'v0') {
-    return '/v0/management/' + PLUGIN_ID + '/' + clean;
+    return MGMT_V0_BASE + '/' + PLUGIN_ID + '/' + clean;
   }
   const m = String(method || 'GET').toUpperCase();
   if (ctx.routeMap && ctx.routeMap.size > 0) {
     const mapped = ctx.routeMap.get(m + ' ' + clean) || ctx.routeMap.get('* ' + clean);
     if (mapped) return mapped;
   }
-  return '/v8/management/plugin-routes/' + PLUGIN_ID + '/' + PLUGIN_ID + '/' + clean;
+  return MGMT_V8_PLUGIN_ROUTES_BASE + '/' + PLUGIN_ID + '/' + PLUGIN_ID + '/' + clean;
 }
 
 async function apiCall(endpoint, method = 'GET', body = null) {
