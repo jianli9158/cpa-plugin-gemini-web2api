@@ -47,7 +47,7 @@ func TestPluginLifecycleAndCapabilities(t *testing.T) {
 	if !strings.Contains(string(regJSON), `"Name":"gemini-web2api"`) {
 		t.Fatalf("unexpected registration metadata: %s", string(regJSON))
 	}
-	if !strings.Contains(string(regJSON), `"Version":"1.3.3"`) ||
+	if !strings.Contains(string(regJSON), `"Version":"1.3.4"`) ||
 		!strings.Contains(string(regJSON), `"client_profile"`) ||
 		!strings.Contains(string(regJSON), `"resident_worker"`) ||
 		!strings.Contains(string(regJSON), `"warm_workers"`) ||
@@ -59,7 +59,7 @@ func TestPluginLifecycleAndCapabilities(t *testing.T) {
 		!strings.Contains(string(regJSON), `"login_browser"`) ||
 		!strings.Contains(string(regJSON), `"camoufox_path"`) ||
 		!strings.Contains(string(regJSON), `"chrome_path"`) {
-		t.Fatalf("expected version 1.3.3 and resident/browser config fields: %s", string(regJSON))
+		t.Fatalf("expected version 1.3.4 and resident/browser config fields: %s", string(regJSON))
 	}
 	if !strings.Contains(string(regJSON), `"executor":true`) || !strings.Contains(string(regJSON), `"auth_provider":true`) {
 		t.Fatalf("missing expected capabilities: %s", string(regJSON))
