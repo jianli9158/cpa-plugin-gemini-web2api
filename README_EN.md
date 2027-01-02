@@ -66,12 +66,12 @@ Open the CLIProxyAPI Management Center (or EasyCLIProxyAPI desktop app), navigat
 
 ### Option 2: Download Prebuilt Binary from GitHub Releases
 1. Download the archive for your platform from [Releases](https://github.com/jianli9158/cpa-plugin-gemini-web2api/releases):
-   - macOS Apple Silicon: `gemini-web2api_1.3.5_darwin_arm64.zip`
-   - macOS Intel: `gemini-web2api_1.3.5_darwin_amd64.zip`
-   - Linux x86_64: `gemini-web2api_1.3.5_linux_amd64.zip`
-   - Linux ARM64: `gemini-web2api_1.3.5_linux_arm64.zip`
-   - Windows x86_64: `gemini-web2api_1.3.5_windows_amd64.zip`
-   - Windows ARM64: `gemini-web2api_1.3.5_windows_arm64.zip`
+   - macOS Apple Silicon: `gemini-web2api_1.3.6_darwin_arm64.zip`
+   - macOS Intel: `gemini-web2api_1.3.6_darwin_amd64.zip`
+   - Linux x86_64: `gemini-web2api_1.3.6_linux_amd64.zip`
+   - Linux ARM64: `gemini-web2api_1.3.6_linux_arm64.zip`
+   - Windows x86_64: `gemini-web2api_1.3.6_windows_amd64.zip`
+   - Windows ARM64: `gemini-web2api_1.3.6_windows_arm64.zip`
 2. Extract the dynamic library (`gemini-web2api.dylib` / `gemini-web2api.so` / `gemini-web2api.dll`) into CLIProxyAPI's plugin directory:
    ```text
    plugins/<goos>/<goarch>/gemini-web2api.{dylib,so,dll}
@@ -122,8 +122,9 @@ plugins:
       account_order: ""
       model_accounts: ""
       first_event_hedge: "off"
-      first_event_hedge_models: "gemini-4-carbon,gemini-4-argon,gemini-4-neon,gemini-neon,gemini-4-hydrogen,gemini-helium"
+      first_event_hedge_models: "gemini-carbon,gemini-4-carbon,gemini-4-argon,gemini-4-neon,gemini-neon,gemini-4-hydrogen,gemini-helium"
       first_event_timeout: "off"
+      stream_idle_timeout: "off"
       max_account_switches: -1
       max_quota_switches: "off"
       account_switch_interval: "off"

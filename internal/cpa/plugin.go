@@ -457,6 +457,12 @@ func (p *Plugin) handleRegister(raw []byte) (any, error) {
 					Description: "Per-attempt timeout waiting for the first upstream event (off or positive seconds)",
 				},
 				{
+					Name:        "stream_idle_timeout",
+					Type:        pluginapi.ConfigFieldTypeString,
+					Default:     config.Defaults["STREAM_IDLE_TIMEOUT"],
+					Description: "Per-stream inactivity timeout after the first upstream event (off=600s default, or positive duration/seconds)",
+				},
+				{
 					Name:        "max_account_switches",
 					Type:        pluginapi.ConfigFieldTypeInteger,
 					Default:     -1,

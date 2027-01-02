@@ -121,6 +121,27 @@ type streamProjection struct {
 	holdLocalText bool
 }
 
+// onlyThoughtVisible 报告流式投影是否仅输出了思考过程而尚未向客户端发出任何正文文本
+func (p *streamProjection) onlyThoughtVisible() bool {
+	return p != nil && p.visibleOutput && p.sentText.Len() == 0
+}
+
+// resetAfterThoughtOnlyEmpty 在流式回答仅发出思考后因空正文被判为可重试错误时，为下一轮换号生成重置思考投影状态；
+// 保留已发思考对客户端可见的事实不变，但在下一轮跳过新的思考透传，避免客户端看到重复或冲突的思考前缀，待正文到达后正常流式输出。
+func (p *streamProjection) resetAfterThoughtOnlyEmpty() {
+	if p == nil {
+		return
+	}
+	p.includeThought = false
+	p.sentThought.Reset()
+	p.heldText = ""
+	p.textRunes = 0
+	p.textRewritten = false
+}
+
+// errEmptyAfterThought 是上游完成了生成且可能返回了思考，但未产出任何正文、代码、媒体或工具调用时的可重试空正文错误
+var errEmptyAfterThought = errors.New("empty_completion_without_text")
+
 func newStreamProjection(bridge ToolBridge, includeThought bool) *streamProjection {
 	disallowHostedTools := bridge.disallowsHostedTools()
 	// 仅在强制要求搜索（RequireWebSearch）时整包缓冲正文；客户端仅声明可选 web_search（如 Codex Desktop 默认挂载）时放行 48/96B 实时正文流，待上游真正推送 EventCitations 再按需收口
@@ -708,7 +729,13 @@ func runGenerationAttempts(
 			regenerating = attemptRegenerating
 			continue
 		}
-		if (gemini.TransientError(err) || isOutputMismatchError(err)) && (sessionKey == "" || newSession) && regenerated < regenerations && !visibleOutput() {
+		// 当流式输出尚未发出任何正文（仅透传过思考块）却触发“完成回答但无正文/代码/媒体”时，
+		// 允许安全换号重生成并抑制重试轮次的思考透传，防止客户端直接收到 502。
+		canRetryThoughtOnlyEmpty := errors.Is(err, errEmptyAfterThought) && projection != nil && projection.onlyThoughtVisible()
+		if (gemini.TransientError(err) || isOutputMismatchError(err)) && (sessionKey == "" || newSession) && regenerated < regenerations && (!visibleOutput() || canRetryThoughtOnlyEmpty) {
+			if canRetryThoughtOnlyEmpty {
+				projection.resetAfterThoughtOnlyEmpty()
+			}
 			regenerated++
 			trace.AttemptFailed(accountID, upstreamStatus(err), err)
 			retryPending = true
@@ -1077,7 +1104,7 @@ func runGenerationWithClient(
 		primary = accumulator.Primary()
 	}
 	if strings.TrimSpace(primary.Text) == "" && len(primary.Codes) == 0 && len(primary.Media) == 0 && (cutter == nil || cutter.matched == "") && !truncated {
-		return generationResult{}, &outputMismatchError{err: &gemini.ProtocolError{HTTPStatus: 502, Message: "Gemini Web 完成了回答但没有正文、代码、媒体或工具调用", Retryable: true}}
+		return generationResult{}, &outputMismatchError{err: &gemini.ProtocolError{HTTPStatus: 502, Message: "Gemini Web 完成了回答但没有正文、代码、媒体或工具调用", Retryable: true, Cause: errEmptyAfterThought}}
 	}
 	if (len(bridge.Definitions) > 0 || len(bridge.JSONSchema) > 0 || len(bridge.Enum) > 0) && !truncated {
 		_, calls, err := bridge.Parse(primary.Text)

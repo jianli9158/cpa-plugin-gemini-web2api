@@ -805,6 +805,10 @@ func (p *Plugin) buildStatusManagementResponse(rt *app.PluginRuntime) pluginapi.
 			"warm_startup_concurrency": appCfg.WarmStartupConcurrency,
 			"waa_shards":               appCfg.WAAShards,
 			"resident_browser":         appCfg.ResidentBrowser,
+			"first_event_hedge":        appCfg.FirstEventHedge,
+			"first_event_hedge_models": appCfg.FirstEventHedgeModels,
+			"first_event_timeout":      appCfg.FirstEventTimeout,
+			"stream_idle_timeout":      appCfg.StreamIdleTimeout,
 			"accounts": map[string]any{
 				"total":         poolStatus.Total,
 				"ready":         poolStatus.Available,

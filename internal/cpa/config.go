@@ -103,6 +103,7 @@ type PluginConfig struct {
 	FirstEventHedge       string            `json:"first_event_hedge" yaml:"first_event_hedge"`
 	FirstEventHedgeModels string            `json:"first_event_hedge_models" yaml:"first_event_hedge_models"`
 	FirstEventTimeout     string            `json:"first_event_timeout" yaml:"first_event_timeout"`
+	StreamIdleTimeout     string            `json:"stream_idle_timeout" yaml:"stream_idle_timeout"`
 	MaxAccountSwitches    *int              `json:"max_account_switches" yaml:"max_account_switches"`
 	MaxQuotaSwitches      string            `json:"max_quota_switches" yaml:"max_quota_switches"`
 	AccountSwitchInterval string            `json:"account_switch_interval" yaml:"account_switch_interval"`
@@ -199,6 +200,9 @@ func ParsePluginConfig(raw []byte) (PluginConfig, config.Config, string, error) 
 			}
 			if pcfg.FirstEventTimeout == "" {
 				pcfg.FirstEventTimeout = opt.FirstEventTimeout
+			}
+			if pcfg.StreamIdleTimeout == "" {
+				pcfg.StreamIdleTimeout = opt.StreamIdleTimeout
 			}
 			if pcfg.MaxAccountSwitches == nil {
 				pcfg.MaxAccountSwitches = opt.MaxAccountSwitches
@@ -347,6 +351,10 @@ func ParsePluginConfig(raw []byte) (PluginConfig, config.Config, string, error) 
 	if firstEventTimeout == "" {
 		firstEventTimeout = config.Defaults["FIRST_EVENT_TIMEOUT"]
 	}
+	streamIdleTimeout := strings.ToLower(strings.TrimSpace(pcfg.StreamIdleTimeout))
+	if streamIdleTimeout == "" {
+		streamIdleTimeout = config.Defaults["STREAM_IDLE_TIMEOUT"]
+	}
 	maxAccountSwitches := -1
 	if pcfg.MaxAccountSwitches != nil && *pcfg.MaxAccountSwitches >= 0 {
 		maxAccountSwitches = *pcfg.MaxAccountSwitches
@@ -453,6 +461,7 @@ func ParsePluginConfig(raw []byte) (PluginConfig, config.Config, string, error) 
 		FirstEventHedge:       firstEventHedge,
 		FirstEventHedgeModels: firstEventHedgeModels,
 		FirstEventTimeout:     firstEventTimeout,
+		StreamIdleTimeout:     streamIdleTimeout,
 		MaxAccountSwitches:    maxAccountSwitches,
 		MaxQuotaSwitches:      maxQuotaSwitches,
 		AccountSwitchInterval: accountSwitchInterval,

@@ -68,12 +68,12 @@ flowchart LR
 
 ### 方式二：从 GitHub Releases 下载预编译包
 1. 前往 [Releases](https://github.com/jianli9158/cpa-plugin-gemini-web2api/releases) 下载对应平台的压缩包：
-   - macOS Apple Silicon: `gemini-web2api_1.3.5_darwin_arm64.zip`
-   - macOS Intel: `gemini-web2api_1.3.5_darwin_amd64.zip`
-   - Linux x86_64: `gemini-web2api_1.3.5_linux_amd64.zip`
-   - Linux ARM64: `gemini-web2api_1.3.5_linux_arm64.zip`
-   - Windows x86_64: `gemini-web2api_1.3.5_windows_amd64.zip`
-   - Windows ARM64: `gemini-web2api_1.3.5_windows_arm64.zip`
+   - macOS Apple Silicon: `gemini-web2api_1.3.6_darwin_arm64.zip`
+   - macOS Intel: `gemini-web2api_1.3.6_darwin_amd64.zip`
+   - Linux x86_64: `gemini-web2api_1.3.6_linux_amd64.zip`
+   - Linux ARM64: `gemini-web2api_1.3.6_linux_arm64.zip`
+   - Windows x86_64: `gemini-web2api_1.3.6_windows_amd64.zip`
+   - Windows ARM64: `gemini-web2api_1.3.6_windows_arm64.zip`
 2. 解压出动态库文件（`gemini-web2api.dylib` / `gemini-web2api.so` / `gemini-web2api.dll`），放入 CLIProxyAPI 的插件目录：
    ```text
    plugins/<goos>/<goarch>/gemini-web2api.{dylib,so,dll}
@@ -124,8 +124,9 @@ plugins:
       account_order: ""
       model_accounts: ""
       first_event_hedge: "off"
-      first_event_hedge_models: "gemini-4-carbon,gemini-4-argon,gemini-4-neon,gemini-neon,gemini-4-hydrogen,gemini-helium"
+      first_event_hedge_models: "gemini-carbon,gemini-4-carbon,gemini-4-argon,gemini-4-neon,gemini-neon,gemini-4-hydrogen,gemini-helium"
       first_event_timeout: "off"
+      stream_idle_timeout: "off"
       max_account_switches: -1
       max_quota_switches: "off"
       account_switch_interval: "off"
@@ -158,8 +159,9 @@ plugins:
 | `account_order` | `string` | `""` | `fill-first` 模式下逗号分隔的账号优先级顺序 |
 | `model_accounts` | `string` | `""` | 按模型限定可用账号（如 `gemini-4-neon:acc1\|acc2`） |
 | `first_event_hedge` | `string` | `"off"` | 首事件备用请求方式（`off` / `auto` / 正数秒或时长如 `25s`） |
-| `first_event_hedge_models` | `string` | `"gemini-4-carbon,gemini-4-argon,gemini-4-neon,gemini-neon,gemini-4-hydrogen,gemini-helium"` | 启用首事件备用请求的模型列表 |
+| `first_event_hedge_models` | `string` | `"gemini-carbon,gemini-4-carbon,gemini-4-argon,gemini-4-neon,gemini-neon,gemini-4-hydrogen,gemini-helium"` | 启用首事件备用请求的模型列表 |
 | `first_event_timeout` | `string` | `"off"` | 单次上游尝试等待首事件的超时时间（`off`、正数秒或时长如 `180s`） |
+| `stream_idle_timeout` | `string` | `"off"` | 收到首个内容事件后，连续无新内容事件的空闲超时时间（`off` 沿用默认 `600s`，或填正数秒/时长如 `180s`） |
 | `max_account_switches` | `int` | `-1` | 非配额失败时的单请求最大换号次数（`-1` 尝试全部可用账号） |
 | `max_quota_switches` | `string` | `"off"` | 配额耗尽时的单请求最大换号次数（`off`、`0` 或正整数） |
 | `account_switch_interval` | `string` | `"off"` | 单请求内换号前的最小间隔（`off` 或正数秒） |

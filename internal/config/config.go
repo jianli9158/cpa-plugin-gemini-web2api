@@ -24,7 +24,7 @@ var Defaults = map[string]string{
 	"GEMINI_SAVE_HISTORY": "false", "GEMINI_CONTINUE_SESSION": "false", "TASK_THINKING": "false",
 	"LOG_LEVEL": "info", "LOG_FORMAT": "text", "REQUEST_BODY_LOG": "false", "LOG_FILE": "true", "LOG_MAX_TOTAL_MB": "500",
 	"PER_ACCOUNT_CONCURRENCY": "1", "ROUTING_STRATEGY": "round-robin", "CLIENT_PROFILE": "desktop", "RESIDENT_WORKER": "waa", "RESIDENT_BROWSER": "false", "WARM_WORKERS": "-1", "MAX_ACTIVE_WORKERS": "0", "WARM_STARTUP_CONCURRENCY": "2", "WAA_SHARDS": "0",
-	"FIRST_EVENT_HEDGE": "off", "FIRST_EVENT_HEDGE_MODELS": "gemini-4-carbon,gemini-4-argon,gemini-4-neon,gemini-neon,gemini-4-hydrogen,gemini-helium", "FIRST_EVENT_TIMEOUT": "off",
+	"FIRST_EVENT_HEDGE": "off", "FIRST_EVENT_HEDGE_MODELS": "gemini-carbon,gemini-4-carbon,gemini-4-argon,gemini-4-neon,gemini-neon,gemini-4-hydrogen,gemini-helium", "FIRST_EVENT_TIMEOUT": "off", "STREAM_IDLE_TIMEOUT": "off",
 	"NONSTREAM_KEEPALIVE": "true", "FAKE_STREAM": "false",
 	"ACCOUNT_ORDER": "", "MODEL_ACCOUNTS": "", "MAX_ACCOUNT_SWITCHES": "", "MAX_QUOTA_SWITCHES": "off", "ACCOUNT_SWITCH_INTERVAL": "off",
 	"LOCAL_MCP_ENABLED": "false", "LOCAL_MCP_DIR": "", "LOCAL_MCP_MODE": "confirm", "LOCAL_MCP_ALLOW_COMMAND": "false", "LOCAL_MCP_PUBLIC_URL": "", "LOCAL_MCP_LISTEN_ADDR": "",
@@ -79,6 +79,8 @@ type Config struct {
 	FirstEventHedgeModels []string
 	// FirstEventTimeout 是单次尝试等待首个上游事件的最长时间：off 或正整数秒
 	FirstEventTimeout string
+	// StreamIdleTimeout 是生成流收到首个内容事件后距上一个内容事件的最长等待：off（默认 600s）或正整数秒/时长字符串
+	StreamIdleTimeout string
 	// MaxAccountSwitches 是非额度失败时一个请求最多换账号的次数，-1 表示每个可用账号各试一次
 	MaxAccountSwitches int
 	// MaxQuotaSwitches 是额度用尽时一个请求最多换账号的次数：off 表示不限，0 表示不换号，正整数为上限

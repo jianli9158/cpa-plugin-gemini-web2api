@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	http "github.com/bogdanfinn/fhttp"
@@ -108,6 +109,25 @@ var streamFirstEventTimeout = 600 * time.Second
 // streamIdleTimeout 是生成流收到首个内容事件后距上一个内容事件的最长等待，心跳与非内容事件不算进展
 var streamIdleTimeout = 600 * time.Second
 
+// streamIdleTimeoutOverride 保存运行时动态设置的生成流空闲超时（纳秒），0 表示沿用 streamIdleTimeout 默认值
+var streamIdleTimeoutOverride atomic.Int64
+
+// SetStreamIdleTimeout 设置生成流收到首个内容事件后距上一个内容事件的最长等待；<=0 表示恢复默认 streamIdleTimeout（600s）
+func SetStreamIdleTimeout(timeout time.Duration) {
+	if timeout <= 0 {
+		streamIdleTimeoutOverride.Store(0)
+		return
+	}
+	streamIdleTimeoutOverride.Store(int64(timeout))
+}
+
+func currentStreamIdleTimeout() time.Duration {
+	if override := time.Duration(streamIdleTimeoutOverride.Load()); override > 0 {
+		return override
+	}
+	return streamIdleTimeout
+}
+
 // errStreamIdle 表示生成流长时间没有语义事件
 var errStreamIdle = errors.New("官网的回答长时间没有新内容")
 
@@ -149,7 +169,7 @@ func watchStreamIdle(parent context.Context) (context.Context, func()) {
 		}
 		limit := streamFirstEventTimeout
 		if state.started {
-			limit = streamIdleTimeout
+			limit = currentStreamIdleTimeout()
 		}
 		if remaining := limit - time.Since(state.last); remaining > 0 {
 			state.timer.Reset(remaining)
@@ -179,7 +199,7 @@ func progress(ctx context.Context) {
 		state.last = time.Now()
 		if !state.started && !state.stopped {
 			state.started = true
-			state.timer.Reset(streamIdleTimeout)
+			state.timer.Reset(currentStreamIdleTimeout())
 		}
 		state.mu.Unlock()
 	}

@@ -27,7 +27,7 @@ const dataDir = "data"
 
 // Version returns the plugin runtime version.
 func Version() string {
-	return "1.3.5"
+	return "1.3.6"
 }
 
 func authDir(paths []string) string {
@@ -140,6 +140,7 @@ func NewPluginRuntime(ctx context.Context, cfg config.Config, runtimeDataDir str
 	pool.SetModelAccounts(cfg.ModelAccounts)
 	adapter.SetFirstEventHedge(parseFirstEventHedge(cfg))
 	adapter.SetFirstEventTimeout(config.ParseOptionalSeconds(cfg.FirstEventTimeout))
+	gemini.SetStreamIdleTimeout(config.ParseOptionalSeconds(cfg.StreamIdleTimeout))
 	adapter.SetAccountSwitches(cfg.MaxAccountSwitches)
 	adapter.SetQuotaSwitches(config.ParseQuotaSwitches(cfg.MaxQuotaSwitches))
 	adapter.SetAccountSwitchInterval(config.ParseOptionalSeconds(cfg.AccountSwitchInterval))
@@ -244,6 +245,7 @@ func (rt *PluginRuntime) ApplyConfig(next config.Config, guestEnabled bool) {
 	rt.Pool.SetModelAccounts(next.ModelAccounts)
 	adapter.SetFirstEventHedge(parseFirstEventHedge(next))
 	adapter.SetFirstEventTimeout(config.ParseOptionalSeconds(next.FirstEventTimeout))
+	gemini.SetStreamIdleTimeout(config.ParseOptionalSeconds(next.StreamIdleTimeout))
 	adapter.SetAccountSwitches(next.MaxAccountSwitches)
 	adapter.SetQuotaSwitches(config.ParseQuotaSwitches(next.MaxQuotaSwitches))
 	adapter.SetAccountSwitchInterval(config.ParseOptionalSeconds(next.AccountSwitchInterval))
